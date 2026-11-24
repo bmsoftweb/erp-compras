@@ -1,0 +1,62 @@
+# Histórico de versões
+
+Mais recente primeiro. PATCH a cada envio ao GitHub; MAJOR/MINOR só quando pedido.
+
+## 0.1.1 — 2026-11-23
+
+Primeiro envio: Fase 1 (pedido de compra → entrada da nota do fornecedor → estoque com custo médio).
+
+- Esqueleto copiado do erp-vendas: entrada pelo Master (`/api/entrar`), login próprio, menu com Pedidos de compra,
+  Entradas de nota, Produtos × fornecedores, Condições de pagamento e Configurações.
+- Cadastros:
+  - Condições de pagamento de fornecedor (`com_condicoes_pagamento`): prazos em dias separados por vírgula, forma de
+    pagamento; excluir inativa.
+  - Produtos × fornecedores (`com_produtos_fornecedores`): lista filtrada por fornecedor e/ou produto; código e
+    descrição do fornecedor, embalagem de compra (o fator vem dela) ou fator digitado, prazo, lote mínimo e
+    preferencial (um por produto). Último preço e última compra só leitura.
+  - Configurações da filial (`com_config`): tolerâncias de preço e quantidade, entrada sem pedido, localização e
+    condição padrão, e-mail de cópia.
+  - Pesquisa de fornecedores (`cad_pessoas.is_fornecedor = 1`), registrada em `server/pesquisas.ts` para o
+    `pesquisaCatalogo.ts` continuar igual ao do erp-vendas.
+- Pedido de compra (`com_pedidos`, itens e parcelas):
+  - Cabeçalho com fornecedor, comprador, previsão de entrega, condição, frete/transportadora e observações (para o
+    fornecedor e internas); itens com variante, código do fornecedor e embalagem de compra (o fator vem dela).
+  - Ao incluir o produto, embalagem, código e último preço vêm do vínculo com o fornecedor (sem vínculo: custo do
+    produto × fator); trocar a embalagem converte o preço. Parcelas geradas pela condição.
+  - Número por filial (MAX+1 na transação, nova tentativa se colidir). Situações: rascunho → aprovado → enviado,
+    reabrir (sem nota ligada), cancelar (sem nota ligada) e encerrar o parcial com motivo. Só o rascunho se altera.
+  - Recebido e saldo por item calculados das entradas lançadas (`lib/pedido.ts`, teste em `lib/pedido.test.ts`).
+  - Impressão/PDF (`/imprimir-pedido/:id`) com o número em destaque e o pedido de informá-lo no xPed da NF-e. Sem
+    e-mail: o erp-vendas não tem mecanismo de envio.
+- Entrada de nota (`com_entradas`, itens e parcelas), sem lançar no estoque ainda:
+  - Origem: notas da SEFAZ (`nfe_distribuicao` da filial ainda sem entrada, botão "Dar entrada") ou upload do XML.
+    Só NF-e modelo 55 autorizada (com `protNFe`), destinada ao CNPJ da filial e com chave ainda não importada. O XML
+    inteiro fica em `com_entradas.xml`.
+  - Leitor `server/xmlNfe.ts` (dependência nova `fast-xml-parser`, a mesma do erp-nfe): emitente, totais, itens
+    (com o grupo `imposto` inteiro em `tributos`), xPed/nItemPed, rastro e duplicatas. Teste em
+    `server/xmlNfe.test.ts`.
+  - Fornecedor pelo CNPJ do emitente; sem cadastro, botão para cadastrar pelo XML (ou marcar como fornecedor).
+  - De-para: vínculo fornecedor + código, GTIN do produto/variante, GTIN da embalagem; sem achar, associação na linha
+    (pesquisa de produto + embalagem ou fator digitado), gravada em `com_produtos_fornecedores`.
+  - Quantidade em estoque = quantidade da nota × fator; custo = (produto − desconto + frete + seguro + outras + IPI +
+    ST) ÷ quantidade (`lib/entrada.ts`, teste em `lib/entrada.test.ts`).
+  - Vínculo com o pedido por xPed/nItemPed ou sugestão de item em aberto do mesmo fornecedor e produto.
+    Divergências `produto`, `sem_pedido`, `quantidade` e `preco` pelas tolerâncias da filial (dentro = aviso).
+  - Parcelas das duplicatas do XML ou geradas pela condição do pedido, editáveis; lote digitado para produto com
+    controle de lote sem rastro no XML.
+- Lançamento e estorno da entrada (`server/estoque.ts`), cada um numa transação:
+  - Lançar (botão na tela e na lista): grava a conferência, exige produto, variante, lote (produto com lote) e
+    localização física (a da entrada ou a padrão da filial). Divergência fora da tolerância só com liberação de
+    admin/super com motivo, registrada em `com_aprovacoes`; usuário comum fica bloqueado. Já lançada não faz nada.
+  - Estoque no formato do erp-estoque: `est_estoque_movimentacoes` (`referencia_tipo = 'com_entrada'`) e
+    `est_estoque_saldo`. Sem controle de lote entra no lote "0" (criado se não existir); com lote, o digitado ou o do XML.
+  - Custo médio por produto + variante + filial: `(qtd_antes × médio_antes + q × custo) ÷ (qtd_antes + q)`; saldo
+    zerado ou negativo recomeça do custo da nota. Gravado em `custo_medio`/`estoque_valor` e no `preco_custo` do lote.
+  - Vínculo do fornecedor com último preço e data da compra; pedido vira parcial/recebido.
+  - Estorno com motivo: saída contrária com a mesma referência, desfaz o médio, devolve o saldo ao pedido; se o saldo
+    do lote ficar negativo, pede confirmação. Nada é apagado.
+  - Conta do médio em `lib/entrada.ts` (`medioEntrada`, `medioEstorno`), com teste.
+- ST no custo da entrada passa a somar o FCP retido por ST (`vFCPST`) ao ICMS-ST.
+- `inserirNumerado()` em `server/db.ts`: numeração por filial de pedidos e entradas.
+- Banco: tabelas `com_*` e custo médio em `est_estoque_movimentacoes` (scripts de 23/11 em `../extras/`), tipos e FKs
+  acertados (`2026-11-23_compras_ajustes_fk.sql`) e `cad_produtos.controla_lote` (`2026-11-23_produtos_controla_lote.sql`).
