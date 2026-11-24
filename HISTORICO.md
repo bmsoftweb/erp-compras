@@ -2,6 +2,10 @@
 
 Mais recente primeiro. PATCH a cada envio ao GitHub; MAJOR/MINOR só quando pedido.
 
+## 0.1.2 — 2026-11-23
+
+- Marca BM: textos citam o "BM-Master"; o log do servidor diz "erp-compras".
+
 ## 0.1.1 — 2026-11-23
 
 Primeiro envio: Fase 1 (pedido de compra → entrada da nota do fornecedor → estoque com custo médio).

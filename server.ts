@@ -24,7 +24,7 @@ async function main() {
   }
 
   const porta = Number(process.env.PORT) || 3000;
-  servidor.listen(porta, '0.0.0.0', () => console.log(`bm-compras em http://localhost:${porta}`));
+  servidor.listen(porta, '0.0.0.0', () => console.log(`erp-compras em http://localhost:${porta}`));
 }
 
 main().catch((e) => {
