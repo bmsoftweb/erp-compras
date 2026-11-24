@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { CloudDownload, Eye, PackageCheck, Pencil, Plus, Save, Trash2, Undo2, UserPlus, X } from 'lucide-react';
+import { CloudDownload, Eye, Keyboard, PackageCheck, Pencil, Plus, Save, Trash2, Undo2, UserPlus, X } from 'lucide-react';
 import { useRefreshDaTela } from '@/components/LayoutApp';
 import { ListaCrm } from '@/components/ListaCrm';
 import { TelaCheia, SecaoCrm, GradeCampos, Campo, INPUT_CLASS } from '@/components/FormCrm';
@@ -11,7 +11,7 @@ import { CampoPesquisa } from '@/components/CampoPesquisa';
 import { NumberField } from '@/components/NumberField';
 import { DateField } from '@/components/DateField';
 import { api, dataBr, docBr, hojeIso, moeda, qtd } from '@/lib/api';
-import { custoUnitario, quantidadeEstoque } from '@/lib/entrada';
+import { custoUnitario, quantidadeEstoque, valorEstoque, valorProduto } from '@/lib/entrada';
 import { FORMAS_PAGAMENTO, gerarParcelas, somaParcelas, somarDias } from '@/lib/parcelas';
 
 interface Embalagem { id: number; sigla: string; fator: string | number }
@@ -29,8 +29,10 @@ interface Item {
 }
 interface PedidoAberto { id: number; item: number; numero: number; produto_id: number; variante_id: number | null; unidade: string; saldo: number; prazos: string | null; forma_pagamento: string | null; condicao: string | null }
 interface Parcela { documento: string | null; vencimento: string; forma_pagamento: string | null; valor: string | number }
+/** Cabeçalho da nota digitada (sem XML) */
+interface Cabecalho { pessoa_id: number | null; fornecedor: string | null; modelo: string; numero_nf: number | string; serie: string; data_emissao: string; chave: string }
 interface Entrada {
-  id: number; numero: number; status: string; chave: string; numero_nf: number; serie: string; natureza: string | null;
+  id: number; numero: number; status: string; origem: string; modelo: string; chave: string | null; numero_nf: number | string; serie: string; natureza: string | null;
   data_emissao: string; data_entrada: string; emitente_cnpj: string; emitente_nome: string; pessoa_id: number | null; fornecedor: string | null;
   emitente_cadastrado: { id: number; nome: string } | null; localizacao_id: number | ''; observacoes: string; motivo_estorno: string | null;
   valor_produtos: string; valor_desconto: string; valor_frete: string; valor_seguro: string; valor_outras: string; valor_ipi: string; valor_icms_st: string; valor_total: string;
@@ -45,6 +47,17 @@ const SITUACAO: Record<string, [string, string]> = {
   recusada: ['Recusada', 'bg-rose-50 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300'],
 };
 const DIVERGENCIA: Record<string, string> = { produto: 'Produto', sem_pedido: 'Sem pedido', quantidade: 'Quantidade', preco: 'Preço' };
+const MODELOS: [string, string][] = [['55', 'NF-e (sem o XML)'], ['01', 'Nota fiscal modelo 1/1A'], ['04', 'Nota de produtor']];
+/** Valores do item digitado que entram no total (produto vem de quantidade × preço) */
+const VALORES_ITEM = [['valor_desconto', 'Desconto'], ['valor_frete', 'Frete'], ['valor_ipi', 'IPI'], ['valor_icms_st', 'ICMS ST'], ['valor_outras', 'Outras']] as const;
+/** Item digitado com o valor do produto refeito na hora (quantidade × preço) */
+const comValor = (it: Item): Item => ({ ...it, valor_produto: String(valorProduto(it.quantidade_xml || 0, it.preco_unitario_xml || 0)) });
+const ITEM_NOVO: Omit<Item, 'item'> = {
+  id: 0, codigo_fornecedor: '', gtin: null, descricao_xml: '', unidade_xml: '', quantidade_xml: '', preco_unitario_xml: '', valor_produto: '0',
+  valor_desconto: '0', valor_frete: '0', valor_seguro: '0', valor_outras: '0', valor_ipi: '0', valor_icms_st: '0', pedido_xml: null, item_pedido_xml: null,
+  lote_xml: null, validade_xml: null, produto_id: null, produto_nome: null, unidade_produto: null, controla_lote: null, variante_id: '', embalagem_id: '',
+  fator: 1, pedido_item_id: '', lote_numero: '', lote_validade: '', divergencia: null, avisos: [], pedido_numero: null, pedido_item: null, variantes: [], embalagens: [],
+};
 const ABERTAS = ['pendente', 'em_conferencia'];
 const TH = '[&>th]:px-2 [&>th]:py-2 [&>th]:font-semibold [&>th]:border-b [&>th]:border-r [&>th]:border-stone-200 dark:[&>th]:border-stone-800';
 const TD = '[&>td]:px-2 [&>td]:py-1 [&>td]:border-b [&>td]:border-r [&>td]:border-stone-200 dark:[&>td]:border-stone-800 align-top';
@@ -66,6 +79,10 @@ export default function EntradasPage() {
   const [motivo, setMotivo] = useState<{ tipo: 'liberacao' | 'estorno'; r: { id: number; numero: number }; texto: string; mensagem: string } | null>(null);
   const [linhaProduto, setLinhaProduto] = useState<number | null>(null);
   const [sefaz, setSefaz] = useState<any[] | null>(null);
+  /** Diálogo "Digitar nota" (cabeçalho da nota sem XML) */
+  const [nova, setNova] = useState<Cabecalho | null>(null);
+  /** Pesquisa de fornecedor aberta: para o diálogo da nota nova ou para a nota digitada aberta */
+  const [pesquisaForn, setPesquisaForn] = useState<'nova' | 'form' | null>(null);
   const arquivo = useRef<HTMLInputElement>(null);
 
   const carregar = useCallback(async () => {
@@ -119,6 +136,27 @@ export default function EntradasPage() {
     if (f) await importar({ xml: await f.text() });
   };
 
+  /** Nota sem XML: grava o cabeçalho e abre a entrada para digitar os itens */
+  const criarDigitada = async () => {
+    const r = await api('/api/entradas/manual', 'POST', nova);
+    setNova(null);
+    await carregar();
+    setOk(`Entrada ${r.numero} criada: inclua os itens da nota.`);
+    await abrir(r.id);
+  };
+
+  const escolherFornecedor = (p: any) => {
+    const alvo = pesquisaForn;
+    setPesquisaForn(null);
+    const nome = p.nome_fantasia || p.nome;
+    if (alvo === 'nova') return setNova((n) => (n ? { ...n, pessoa_id: p.id, fornecedor: nome } : n));
+    // Outro fornecedor: os pedidos em aberto mudam (aparecem depois de salvar) e o vínculo com os do anterior sai
+    setForm((f) => (f ? {
+      ...f, pessoa_id: p.id, fornecedor: nome, emitente_cnpj: p.cpf_cnpj ?? '', pedidos: f.pessoa_id === p.id ? f.pedidos : [],
+      itens: f.pessoa_id === p.id ? f.itens : f.itens.map((it) => ({ ...it, pedido_item_id: '', sugerido: false })),
+    } : f));
+  };
+
   const abrirSefaz = async () => {
     try {
       setSefaz(await api('/api/entradas/distribuicao'));
@@ -136,8 +174,22 @@ export default function EntradasPage() {
   const escolherProduto = async (k: number, p: any) => {
     setLinhaProduto(null);
     try {
-      const d = await api(`/api/produtos/${p.id}/compra`);
+      const d = await api(`/api/produtos/${p.id}/compra${form!.pessoa_id ? `?pessoa_id=${form!.pessoa_id}` : ''}`);
       const it = form!.itens[k];
+      if (form!.origem === 'manual') {
+        // Digitada: unidade e preço da última compra deste fornecedor (vínculo); sem ela, a unidade do produto e o custo do cadastro
+        const v = d.vinculos.find((x: any) => !x.variante_id || d.variantes.some((y: any) => y.id === x.variante_id));
+        const emb = d.embalagens.find((e: Embalagem) => e.id === v?.embalagem_id);
+        const novo: Item = {
+          ...it, produto_id: d.id, produto_nome: d.nome, descricao_xml: d.nome, unidade_produto: d.unidade, controla_lote: d.controla_lote,
+          variante_id: v?.variante_id ?? (d.variantes.length === 1 ? d.variantes[0].id : ''), embalagem_id: emb?.id ?? '', fator: emb ? emb.fator : 1,
+          unidade_xml: emb?.sigla ?? d.unidade, preco_unitario_xml: String(Math.round(Number(v?.ultimo_preco ?? Number(d.preco_custo) * Number(emb?.fator ?? 1)) * 100) / 100 || ''),
+          variantes: d.variantes, embalagens: d.embalagens, lote_numero: '', lote_validade: '', pedido_item_id: '', sugerido: false,
+        };
+        const c = candidatos(form!, novo).find((x) => x.saldo > 0);
+        if (c) Object.assign(novo, { pedido_item_id: c.id, sugerido: true });
+        return mudaItem(k, novo);
+      }
       const un = it.unidade_xml.trim().toUpperCase();
       const emb = d.embalagens.find((e: Embalagem) => e.sigla.trim().toUpperCase() === un);
       const fator = emb ? emb.fator : String(d.unidade).toUpperCase() === un ? 1 : '';
@@ -190,7 +242,7 @@ export default function EntradasPage() {
   const excluir = (r: any) =>
     setConfirma({
       titulo: 'Excluir entrada', perigo: true, rotulo: 'Excluir',
-      mensagem: `Excluir a entrada ${r.numero} (NF ${r.numero_nf} de ${r.fornecedor})? A conferência se perde; o XML pode ser importado de novo.`,
+      mensagem: `Excluir a entrada ${r.numero} (NF ${r.numero_nf} de ${r.fornecedor})? ${r.origem === 'manual' ? 'Os itens digitados se perdem.' : 'A conferência se perde; o XML pode ser importado de novo.'}`,
       acao: async () => {
         await api(`/api/entradas/${r.id}`, 'DELETE');
         setConfirma(null);
@@ -255,6 +307,7 @@ export default function EntradasPage() {
   const sel = (e: React.FocusEvent<HTMLInputElement>) => e.target.select();
   const avisos = (
     <>
+      {pesquisaForn && <PesquisaCatalogo tipo="fornecedores" titulo="Fornecedor da nota" onEscolher={escolherFornecedor} onFechar={() => setPesquisaForn(null)} />}
       {confirma && <ConfirmDialog titulo={confirma.titulo} mensagem={confirma.mensagem} confirmar={confirma.rotulo} tom={confirma.perigo ? 'perigo' : 'normal'} onConfirmar={confirma.acao} onCancelar={() => setConfirma(null)} />}
       {motivo && (
         <ConfirmDialog
@@ -278,9 +331,81 @@ export default function EntradasPage() {
 
   if (form) {
     const editavel = ABERTAS.includes(form.status);
+    const digitada = form.origem === 'manual';
     const titulo = `Entrada ${form.numero} · NF ${form.numero_nf}${form.serie ? `/${form.serie}` : ''}`;
+    // Digitada: totais refeitos na hora pelos itens da tela (o servidor grava os mesmos ao salvar)
+    const itensValor = digitada ? form.itens.map(comValor) : form.itens;
+    const soma = (campo: keyof Item) => Math.round(itensValor.reduce((t, it) => t + Number(it[campo] || 0) * 100, 0)) / 100;
+    const total = digitada ? Math.round(itensValor.reduce((t, it) => t + valorEstoque(it) * 100, 0)) / 100 : Number(form.valor_total);
+    const totais = digitada
+      ? { valor_produtos: soma('valor_produto'), valor_desconto: soma('valor_desconto'), valor_frete: soma('valor_frete'), valor_seguro: soma('valor_seguro'), valor_outras: soma('valor_outras'), valor_ipi: soma('valor_ipi'), valor_icms_st: soma('valor_icms_st') }
+      : form;
     const somaParc = somaParcelas(form.parcelas.map((p) => p.valor));
-    const difParcelas = form.parcelas.length ? Math.round((Number(form.valor_total) - somaParc) * 100) / 100 : 0;
+    const difParcelas = form.parcelas.length ? Math.round((total - somaParc) * 100) / 100 : 0;
+    const novoItem = () => {
+      const k = form.itens.length;
+      muda('itens', [...form.itens, { ...ITEM_NOVO, item: k + 1 }]);
+      setLinhaProduto(k);
+    };
+    const removerItem = (k: number) => setConfirma({
+      titulo: 'Remover item', perigo: true, rotulo: 'Remover',
+      mensagem: `Remover o item ${k + 1}${form.itens[k].produto_nome ? ` (${form.itens[k].produto_nome})` : ''} da nota?`,
+      acao: async () => (setConfirma(null), muda('itens', form.itens.filter((_, j) => j !== k).map((it, j) => ({ ...it, item: j + 1 })))),
+    });
+    // Colunas da conferência, iguais na nota do XML e na digitada
+    const celEstoque = (it: Item, q: number) => (
+      <td className="text-right tabular-nums pt-2">
+        {q > 0 && (
+          <>
+            <p className="font-semibold">{qtd(q)} {it.unidade_produto}</p>
+            <p className="text-[11px] text-stone-500" title="Custo por unidade de estoque: produto − desconto + frete + seguro + outras + IPI + ST">
+              {custoUnitario(it, q).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 6 })}
+            </p>
+          </>
+        )}
+      </td>
+    );
+    const celPedido = (it: Item, k: number) => (
+      <td>
+        {it.produto_id && !editavel ? (
+          // Lançada/estornada: o pedido pode já estar recebido (fora da lista dos em aberto)
+          <p className="pt-1">{it.pedido_item_id ? `Pedido ${it.pedido_numero} item ${it.pedido_item}` : 'Sem pedido'}</p>
+        ) : it.produto_id && (
+          <>
+            <select value={it.pedido_item_id} onChange={(e) => mudaItem(k, { pedido_item_id: Number(e.target.value) || '', sugerido: false })} className={INPUT_CLASS} disabled={!form.pessoa_id}>
+              <option value="">— sem pedido —</option>
+              {candidatos(form, it).map((p) => <option key={p.id} value={p.id}>Pedido {p.numero} item {p.item} · saldo {qtd(p.saldo)} {p.unidade}</option>)}
+            </select>
+            {it.sugerido && <p className="text-[11px] text-cyan-700 dark:text-cyan-400 mt-0.5">Sugerido: confirme ao salvar</p>}
+          </>
+        )}
+      </td>
+    );
+    const celLote = (it: Item, k: number) => (
+      <td className="space-y-1">
+        {it.produto_id && !Number(it.controla_lote) ? (
+          <p className="pt-1 text-stone-500" title="Produto sem controle de lote: entra no lote 0, mesmo com lote no XML">Lote 0</p>
+        ) : it.lote_xml ? (
+          <p className="pt-1">{it.lote_xml}{it.validade_xml ? <span className="text-stone-500"> · val. {dataBr(it.validade_xml)}</span> : ''}</p>
+        ) : it.produto_id ? (
+          <>
+            <input value={it.lote_numero} maxLength={80} placeholder="Número do lote" onFocus={sel} onChange={(e) => mudaItem(k, { lote_numero: e.target.value })} className={INPUT_CLASS} data-obrigatorio="" />
+            <DateField value={it.lote_validade} onChange={(v) => mudaItem(k, { lote_validade: v })} placeholder="Validade" />
+          </>
+        ) : null}
+      </td>
+    );
+    const celConferencia = (it: Item) => (
+      <td>
+        <div className="flex flex-wrap gap-1">
+          {(it.divergencia ?? '').split(',').filter(Boolean).map((d) => (
+            <span key={d} className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-rose-50 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300">{DIVERGENCIA[d] ?? d}</span>
+          ))}
+        </div>
+        {it.avisos.map((a, j) => <p key={j} className="text-[11px] text-amber-700 dark:text-amber-400">{a}</p>)}
+        {editavel && !it.divergencia && !it.avisos.length && it.produto_id && it.id > 0 && <p className="text-[11px] text-emerald-700 dark:text-emerald-400 pt-1">Conferido</p>}
+      </td>
+    );
     const condicao = form.itens.map((i) => form.pedidos.find((p) => p.id === i.pedido_item_id)).find((p) => p?.prazos);
     return (
       <>
@@ -317,7 +442,9 @@ export default function EntradasPage() {
             <SecaoCrm titulo={titulo}>
               <GradeCampos>
                 <Campo rotulo="Fornecedor" span={2}>
-                  {form.pessoa_id ? (
+                  {digitada && editavel ? (
+                    <CampoPesquisa obrigatorio texto={form.fornecedor ? `${form.fornecedor}${form.emitente_cnpj ? ` • ${docBr(form.emitente_cnpj)}` : ''}` : ''} vazio="Escolher fornecedor…" onAbrir={() => setPesquisaForn('form')} />
+                  ) : form.pessoa_id ? (
                     <input disabled value={`${form.fornecedor} • ${docBr(form.emitente_cnpj)}`} className={INPUT_CLASS} />
                   ) : (
                     <div className="flex items-center gap-2">
@@ -328,12 +455,41 @@ export default function EntradasPage() {
                     </div>
                   )}
                 </Campo>
-                <Campo rotulo="Emissão"><input disabled value={dataBr(form.data_emissao)} className={INPUT_CLASS} /></Campo>
+                {digitada && editavel ? (
+                  <>
+                    <Campo rotulo="Modelo">
+                      <select required value={form.modelo} onChange={(e) => setForm({ ...form, modelo: e.target.value, chave: e.target.value === '55' ? form.chave : '' })} className={INPUT_CLASS}>
+                        {MODELOS.map(([v, r]) => <option key={v} value={v}>{r}</option>)}
+                      </select>
+                    </Campo>
+                    <Campo rotulo="Número / série">
+                      <div className="flex gap-2">
+                        <NumberField required value={form.numero_nf} onChange={(v) => muda('numero_nf', v)} className={INPUT_CLASS} />
+                        <input value={form.serie ?? ''} maxLength={3} placeholder="Série" onFocus={sel} onChange={(e) => muda('serie', e.target.value)} className={INPUT_CLASS + ' !w-20 shrink-0'} />
+                      </div>
+                    </Campo>
+                    <Campo rotulo="Emissão"><DateField required value={form.data_emissao} onChange={(v) => muda('data_emissao', v)} /></Campo>
+                  </>
+                ) : (
+                  <Campo rotulo="Emissão"><input disabled value={dataBr(form.data_emissao)} className={INPUT_CLASS} /></Campo>
+                )}
                 <Campo rotulo="Data de entrada">
                   <DateField required value={form.data_entrada} onChange={(v) => muda('data_entrada', v)} />
                 </Campo>
-                <Campo rotulo="Chave de acesso" span={2}><input disabled value={form.chave.replace(/(\d{4})(?=\d)/g, '$1 ')} className={INPUT_CLASS + ' font-mono'} /></Campo>
-                <Campo rotulo="Natureza"><input disabled value={form.natureza ?? ''} className={INPUT_CLASS} /></Campo>
+                {digitada && editavel ? (
+                  form.modelo === '55' && (
+                    <Campo rotulo="Chave de acesso (opcional)" span={2}>
+                      <input value={form.chave ?? ''} maxLength={54} inputMode="numeric" onFocus={sel} onChange={(e) => muda('chave', e.target.value.replace(/\D/g, '').slice(0, 44))} className={INPUT_CLASS + ' font-mono'} />
+                    </Campo>
+                  )
+                ) : (
+                  <>
+                    {form.chave && <Campo rotulo="Chave de acesso" span={2}><input disabled value={form.chave.replace(/(\d{4})(?=\d)/g, '$1 ')} className={INPUT_CLASS + ' font-mono'} /></Campo>}
+                    {digitada
+                      ? <Campo rotulo="Modelo"><input disabled value={MODELOS.find(([v]) => v === form.modelo)?.[1] ?? form.modelo} className={INPUT_CLASS} /></Campo>
+                      : <Campo rotulo="Natureza"><input disabled value={form.natureza ?? ''} className={INPUT_CLASS} /></Campo>}
+                  </>
+                )}
                 <Campo rotulo="Localização de destino">
                   <select value={form.localizacao_id} onChange={(e) => muda('localizacao_id', Number(e.target.value) || '')} className={INPUT_CLASS}>
                     <option value="">Escolha…</option>
@@ -343,114 +499,156 @@ export default function EntradasPage() {
               </GradeCampos>
             </SecaoCrm>
 
-            <SecaoCrm titulo="Itens">
-              <div className="overflow-x-auto rounded-lg border border-stone-200 dark:border-stone-800 min-w-0">
-                <table className="planilha w-full text-xs border-collapse min-w-[84rem]">
-                  <thead className="bg-stone-50 dark:bg-stone-950 text-stone-600 dark:text-stone-300">
-                    <tr className={TH}>
-                      <th className="w-8 text-right">#</th>
-                      <th className="text-left min-w-56">Na nota</th>
-                      <th className="w-64 text-left">Produto</th>
-                      <th className="w-44 text-left">Embalagem / fator</th>
-                      <th className="w-28 text-right">Estoque</th>
-                      <th className="w-52 text-left">Pedido</th>
-                      <th className="w-44 text-left">Lote</th>
-                      <th className="w-56 text-left">Conferência</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {form.itens.map((it, k) => {
-                      const q = it.produto_id && Number(it.fator) > 0 ? quantidadeEstoque(it.quantidade_xml, it.fator) : 0;
-                      const peds = candidatos(form, it);
-                      return (
-                        <tr key={it.id} className={TD}>
-                          <td className="text-right text-stone-500 pt-2">{it.item}</td>
-                          <td>
-                            <p className="font-semibold">{it.descricao_xml}</p>
-                            <p className="text-[11px] text-stone-500">
-                              Cód. {it.codigo_fornecedor}{it.gtin ? ` · GTIN ${it.gtin}` : ''}{it.pedido_xml ? ` · xPed ${it.pedido_xml}${it.item_pedido_xml ? `/${it.item_pedido_xml}` : ''}` : ''}
-                            </p>
-                            <p className="tabular-nums">{qtd(it.quantidade_xml)} {it.unidade_xml} × {Number(it.preco_unitario_xml).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 4 })} = <b>{moeda(it.valor_produto)}</b></p>
-                          </td>
-                          <td className="space-y-1">
-                            <CampoPesquisa obrigatorio texto={it.produto_nome ?? ''} vazio="Associar produto…" onAbrir={() => editavel && setLinhaProduto(k)} />
-                            {it.produto_id && it.variantes.length > 0 && (
-                              <select value={it.variante_id} onChange={(e) => mudaItem(k, { variante_id: Number(e.target.value) || '', pedido_item_id: '', sugerido: false })} className={INPUT_CLASS}>
-                                <option value="">Variante…</option>
-                                {it.variantes.map((v) => <option key={v.id} value={v.id}>{v.nome_adicional || `#${v.id}`}</option>)}
-                              </select>
-                            )}
-                          </td>
-                          <td className="space-y-1">
-                            {it.produto_id && (
-                              <>
+            <SecaoCrm
+              titulo="Itens"
+              direita={digitada && editavel && (
+                <button type="button" onClick={novoItem} title="Inclui um item e abre a pesquisa de produto" className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40 cursor-pointer">
+                  <Plus className="w-3.5 h-3.5" /> Item
+                </button>
+              )}
+            >
+              <fieldset disabled={!editavel} className="overflow-x-auto rounded-lg border border-stone-200 dark:border-stone-800 min-w-0">
+                {digitada ? (
+                  <table className="planilha w-full text-xs border-collapse min-w-[104rem]">
+                    <thead className="bg-stone-50 dark:bg-stone-950 text-stone-600 dark:text-stone-300">
+                      <tr className={TH}>
+                        <th className="w-8 text-right">#</th>
+                        <th className="min-w-64 text-left">Produto</th>
+                        <th className="w-32 text-left">Unidade</th>
+                        <th className="w-28 text-right">Quantidade</th>
+                        <th className="w-28 text-right">Preço unit.</th>
+                        {VALORES_ITEM.map(([c, r]) => <th key={c} className="w-24 text-right">{r}</th>)}
+                        <th className="w-28 text-right">Valor</th>
+                        <th className="w-28 text-right">Estoque</th>
+                        <th className="w-52 text-left">Pedido</th>
+                        <th className="w-44 text-left">Lote</th>
+                        <th className="w-48 text-left">Conferência</th>
+                        {editavel && <th className="w-10" />}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {itensValor.map((it, k) => {
+                        const q = it.produto_id && Number(it.fator) > 0 ? quantidadeEstoque(it.quantidade_xml || 0, it.fator) : 0;
+                        return (
+                          <tr key={it.id || `novo-${k}`} className={TD}>
+                            <td className="text-right text-stone-500 pt-2">{k + 1}</td>
+                            <td className="space-y-1">
+                              <CampoPesquisa obrigatorio texto={it.produto_nome ?? ''} vazio="Escolher produto…" onAbrir={() => editavel && setLinhaProduto(k)} />
+                              {it.produto_id && it.variantes.length > 0 && (
+                                <select value={it.variante_id} onChange={(e) => mudaItem(k, { variante_id: Number(e.target.value) || '', pedido_item_id: '', sugerido: false })} className={INPUT_CLASS}>
+                                  <option value="">Variante…</option>
+                                  {it.variantes.map((v) => <option key={v.id} value={v.id}>{v.nome_adicional || `#${v.id}`}</option>)}
+                                </select>
+                              )}
+                            </td>
+                            <td>
+                              {it.produto_id && (
                                 <select value={it.embalagem_id} onChange={(e) => {
                                   const emb = it.embalagens.find((x) => x.id === Number(e.target.value));
-                                  mudaItem(k, { embalagem_id: emb?.id ?? '', fator: emb ? emb.fator : it.fator });
-                                }} className={INPUT_CLASS} title={`Quantas unidades de ${it.unidade_produto} vêm em 1 ${it.unidade_xml} da nota`}>
-                                  <option value="">Fator digitado</option>
+                                  mudaItem(k, { embalagem_id: emb?.id ?? '', fator: emb ? emb.fator : 1, unidade_xml: emb?.sigla ?? it.unidade_produto ?? '' });
+                                }} className={INPUT_CLASS} title={`Unidade em que a nota vem; a embalagem converte para ${it.unidade_produto}`}>
+                                  <option value="">{it.unidade_produto}</option>
                                   {it.embalagens.map((x) => <option key={x.id} value={x.id}>{x.sigla} ×{qtd(x.fator)}</option>)}
                                 </select>
-                                {it.embalagem_id === '' && <NumberField value={it.fator} scale={4} onChange={(v) => mudaItem(k, { fator: v })} className={INPUT_CLASS} />}
-                              </>
+                              )}
+                            </td>
+                            <td><NumberField required value={it.quantidade_xml} scale={4} onChange={(v) => mudaItem(k, { quantidade_xml: v })} className={INPUT_CLASS} /></td>
+                            <td><NumberField required value={it.preco_unitario_xml} scale={2} onChange={(v) => mudaItem(k, { preco_unitario_xml: v })} className={INPUT_CLASS} /></td>
+                            {VALORES_ITEM.map(([c]) => (
+                              <td key={c}><NumberField value={it[c]} scale={2} onChange={(v) => mudaItem(k, { [c]: v })} className={INPUT_CLASS} /></td>
+                            ))}
+                            <td className="text-right tabular-nums pt-2 font-semibold">{moeda(valorEstoque(it))}</td>
+                            {celEstoque(it, q)}
+                            {celPedido(it, k)}
+                            {celLote(it, k)}
+                            {celConferencia(it)}
+                            {editavel && (
+                              <td className="text-center">
+                                <button type="button" title="Remover item" onClick={() => removerItem(k)} className="p-1 rounded text-stone-400 hover:text-rose-600 cursor-pointer">
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </td>
                             )}
-                          </td>
-                          <td className="text-right tabular-nums pt-2">
-                            {q > 0 && (
-                              <>
-                                <p className="font-semibold">{qtd(q)} {it.unidade_produto}</p>
-                                <p className="text-[11px] text-stone-500" title="Custo por unidade de estoque: produto − desconto + frete + seguro + outras + IPI + ST">
-                                  {custoUnitario(it, q).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 6 })}
-                                </p>
-                              </>
-                            )}
-                          </td>
-                          <td>
-                            {it.produto_id && !editavel ? (
-                              // Lançada/estornada: o pedido pode já estar recebido (fora da lista dos em aberto)
-                              <p className="pt-1">{it.pedido_item_id ? `Pedido ${it.pedido_numero} item ${it.pedido_item}` : 'Sem pedido'}</p>
-                            ) : it.produto_id && (
-                              <>
-                                <select value={it.pedido_item_id} onChange={(e) => mudaItem(k, { pedido_item_id: Number(e.target.value) || '', sugerido: false })} className={INPUT_CLASS} disabled={!form.pessoa_id}>
-                                  <option value="">— sem pedido —</option>
-                                  {peds.map((p) => <option key={p.id} value={p.id}>Pedido {p.numero} item {p.item} · saldo {qtd(p.saldo)} {p.unidade}</option>)}
+                          </tr>
+                        );
+                      })}
+                      {!form.itens.length && (
+                        <tr><td colSpan={17} className="px-3 py-4 text-center text-stone-500">Nenhum item. Use “Item” para incluir os produtos da nota.</td></tr>
+                      )}
+                    </tbody>
+                  </table>
+                ) : (
+                  <table className="planilha w-full text-xs border-collapse min-w-[84rem]">
+                    <thead className="bg-stone-50 dark:bg-stone-950 text-stone-600 dark:text-stone-300">
+                      <tr className={TH}>
+                        <th className="w-8 text-right">#</th>
+                        <th className="text-left min-w-56">Na nota</th>
+                        <th className="w-64 text-left">Produto</th>
+                        <th className="w-44 text-left">Embalagem / fator</th>
+                        <th className="w-28 text-right">Estoque</th>
+                        <th className="w-52 text-left">Pedido</th>
+                        <th className="w-44 text-left">Lote</th>
+                        <th className="w-56 text-left">Conferência</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {form.itens.map((it, k) => {
+                        const q = it.produto_id && Number(it.fator) > 0 ? quantidadeEstoque(it.quantidade_xml, it.fator) : 0;
+                        return (
+                          <tr key={it.id} className={TD}>
+                            <td className="text-right text-stone-500 pt-2">{it.item}</td>
+                            <td>
+                              <p className="font-semibold">{it.descricao_xml}</p>
+                              <p className="text-[11px] text-stone-500">
+                                Cód. {it.codigo_fornecedor}{it.gtin ? ` · GTIN ${it.gtin}` : ''}{it.pedido_xml ? ` · xPed ${it.pedido_xml}${it.item_pedido_xml ? `/${it.item_pedido_xml}` : ''}` : ''}
+                              </p>
+                              <p className="tabular-nums">{qtd(it.quantidade_xml)} {it.unidade_xml} × {Number(it.preco_unitario_xml).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 4 })} = <b>{moeda(it.valor_produto)}</b></p>
+                            </td>
+                            <td className="space-y-1">
+                              <CampoPesquisa obrigatorio texto={it.produto_nome ?? ''} vazio="Associar produto…" onAbrir={() => editavel && setLinhaProduto(k)} />
+                              {it.produto_id && it.variantes.length > 0 && (
+                                <select value={it.variante_id} onChange={(e) => mudaItem(k, { variante_id: Number(e.target.value) || '', pedido_item_id: '', sugerido: false })} className={INPUT_CLASS}>
+                                  <option value="">Variante…</option>
+                                  {it.variantes.map((v) => <option key={v.id} value={v.id}>{v.nome_adicional || `#${v.id}`}</option>)}
                                 </select>
-                                {it.sugerido && <p className="text-[11px] text-cyan-700 dark:text-cyan-400 mt-0.5">Sugerido: confirme ao salvar</p>}
-                              </>
-                            )}
-                          </td>
-                          <td className="space-y-1">
-                            {it.produto_id && !Number(it.controla_lote) ? (
-                              <p className="pt-1 text-stone-500" title="Produto sem controle de lote: entra no lote 0, mesmo com lote no XML">Lote 0</p>
-                            ) : it.lote_xml ? (
-                              <p className="pt-1">{it.lote_xml}{it.validade_xml ? <span className="text-stone-500"> · val. {dataBr(it.validade_xml)}</span> : ''}</p>
-                            ) : it.produto_id ? (
-                              <>
-                                <input value={it.lote_numero} maxLength={80} placeholder="Número do lote" onFocus={sel} onChange={(e) => mudaItem(k, { lote_numero: e.target.value })} className={INPUT_CLASS} data-obrigatorio="" />
-                                <DateField value={it.lote_validade} onChange={(v) => mudaItem(k, { lote_validade: v })} placeholder="Validade" />
-                              </>
-                            ) : null}
-                          </td>
-                          <td>
-                            <div className="flex flex-wrap gap-1">
-                              {(it.divergencia ?? '').split(',').filter(Boolean).map((d) => (
-                                <span key={d} className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-rose-50 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300">{DIVERGENCIA[d] ?? d}</span>
-                              ))}
-                            </div>
-                            {it.avisos.map((a, j) => <p key={j} className="text-[11px] text-amber-700 dark:text-amber-400">{a}</p>)}
-                            {editavel && !it.divergencia && !it.avisos.length && it.produto_id && <p className="text-[11px] text-emerald-700 dark:text-emerald-400 pt-1">Conferido</p>}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-              {editavel && <p className="mt-2 text-[11px] text-stone-500">Divergências e avisos são refeitos ao salvar. Cada produto associado vira o vínculo do fornecedor: a próxima nota dele já vem associada.</p>}
+                              )}
+                            </td>
+                            <td className="space-y-1">
+                              {it.produto_id && (
+                                <>
+                                  <select value={it.embalagem_id} onChange={(e) => {
+                                    const emb = it.embalagens.find((x) => x.id === Number(e.target.value));
+                                    mudaItem(k, { embalagem_id: emb?.id ?? '', fator: emb ? emb.fator : it.fator });
+                                  }} className={INPUT_CLASS} title={`Quantas unidades de ${it.unidade_produto} vêm em 1 ${it.unidade_xml} da nota`}>
+                                    <option value="">Fator digitado</option>
+                                    {it.embalagens.map((x) => <option key={x.id} value={x.id}>{x.sigla} ×{qtd(x.fator)}</option>)}
+                                  </select>
+                                  {it.embalagem_id === '' && <NumberField value={it.fator} scale={4} onChange={(v) => mudaItem(k, { fator: v })} className={INPUT_CLASS} />}
+                                </>
+                              )}
+                            </td>
+                            {celEstoque(it, q)}
+                            {celPedido(it, k)}
+                            {celLote(it, k)}
+                            {celConferencia(it)}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
+              </fieldset>
+              {editavel && (
+                <p className="mt-2 text-[11px] text-stone-500">
+                  {digitada
+                    ? 'Valor = quantidade × preço − desconto + frete + IPI + ST + outras. Divergências e avisos são refeitos ao salvar.'
+                    : 'Divergências e avisos são refeitos ao salvar. Cada produto associado vira o vínculo do fornecedor: a próxima nota dele já vem associada.'}
+                </p>
+              )}
               <div className="mt-3 flex flex-wrap justify-end gap-x-6 gap-y-2 text-xs">
-                {([['Produtos', form.valor_produtos], ['Descontos', form.valor_desconto], ['Frete', form.valor_frete], ['Seguro', form.valor_seguro], ['Outras', form.valor_outras], ['IPI', form.valor_ipi], ['ICMS ST', form.valor_icms_st]] as const)
+                {([['Produtos', totais.valor_produtos], ['Descontos', totais.valor_desconto], ['Frete', totais.valor_frete], ['Seguro', totais.valor_seguro], ['Outras', totais.valor_outras], ['IPI', totais.valor_ipi], ['ICMS ST', totais.valor_icms_st]] as const)
                   .filter(([, v]) => Number(v)).map(([r, v]) => <span key={r}>{r} <b className="tabular-nums">{moeda(v)}</b></span>)}
-                <span className="text-sm">Total da nota <b className="tabular-nums">{moeda(form.valor_total)}</b></span>
+                <span className="text-sm">Total da nota <b className="tabular-nums">{moeda(total)}</b></span>
               </div>
             </SecaoCrm>
 
@@ -459,11 +657,11 @@ export default function EntradasPage() {
               direita={editavel && (
                 <div className="flex gap-1">
                   {condicao && (
-                    <button type="button" onClick={() => muda('parcelas', gerarParcelas(condicao.prazos, Number(form.valor_total), form.data_emissao, condicao.forma_pagamento || 'Boleto').map((p) => ({ ...p, documento: null })))} title={`Condição do pedido ${condicao.numero}: ${condicao.condicao}`} className="px-3 py-1.5 rounded-lg text-xs font-semibold text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40 cursor-pointer">
+                    <button type="button" onClick={() => muda('parcelas', gerarParcelas(condicao.prazos, total, form.data_emissao, condicao.forma_pagamento || 'Boleto').map((p) => ({ ...p, documento: null })))} title={`Condição do pedido ${condicao.numero}: ${condicao.condicao}`} className="px-3 py-1.5 rounded-lg text-xs font-semibold text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40 cursor-pointer">
                       Gerar pela condição do pedido
                     </button>
                   )}
-                  <button type="button" onClick={() => muda('parcelas', [...form.parcelas, { documento: null, vencimento: form.data_emissao, forma_pagamento: 'Boleto', valor: Math.max(Number(form.valor_total) - somaParc, 0) }])} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40 cursor-pointer">
+                  <button type="button" onClick={() => muda('parcelas', [...form.parcelas, { documento: null, vencimento: form.data_emissao, forma_pagamento: 'Boleto', valor: Math.max(total - somaParc, 0) }])} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40 cursor-pointer">
                     <Plus className="w-3.5 h-3.5" /> Parcela
                   </button>
                 </div>
@@ -504,11 +702,11 @@ export default function EntradasPage() {
                   </table>
                 </div>
               ) : (
-                <p className="text-xs text-stone-500">A nota não trouxe duplicatas.{condicao ? ' Use “Gerar pela condição do pedido”.' : ''}</p>
+                <p className="text-xs text-stone-500">{digitada ? 'Sem parcelas.' : 'A nota não trouxe duplicatas.'}{condicao ? ' Use “Gerar pela condição do pedido”.' : ' Use “Parcela” para incluir.'}</p>
               )}
               {difParcelas !== 0 && (
                 <p className="mt-2 text-xs text-amber-700 dark:text-amber-400">
-                  As parcelas somam {moeda(somaParc)}; {difParcelas > 0 ? `faltam ${moeda(difParcelas)}` : `passam ${moeda(-difParcelas)}`} do total da nota ({moeda(form.valor_total)}).
+                  As parcelas somam {moeda(somaParc)}; {difParcelas > 0 ? `faltam ${moeda(difParcelas)}` : `passam ${moeda(-difParcelas)}`} do total da nota ({moeda(total)}).
                 </p>
               )}
             </SecaoCrm>
@@ -524,7 +722,7 @@ export default function EntradasPage() {
         </TelaCheia>
 
         {linhaProduto !== null && (
-          <PesquisaCatalogo tipo="produtos" titulo={`Associar: ${form.itens[linhaProduto].descricao_xml}`} onEscolher={(p) => escolherProduto(linhaProduto, p)} onFechar={() => setLinhaProduto(null)} />
+          <PesquisaCatalogo tipo="produtos" titulo={digitada ? `Produto do item ${linhaProduto + 1}` : `Associar: ${form.itens[linhaProduto].descricao_xml}`} onEscolher={(p) => escolherProduto(linhaProduto, p)} onFechar={() => setLinhaProduto(null)} />
         )}
         {avisos}
       </>
@@ -554,6 +752,9 @@ export default function EntradasPage() {
             </select>
             <button type="button" onClick={abrirSefaz} title="Notas da filial baixadas pelo erp-nfe (distribuição DF-e) ainda sem entrada" className="shrink-0 flex items-center gap-1.5 h-[34px] px-3 rounded-lg font-semibold text-stone-600 dark:text-stone-300 border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer">
               <CloudDownload className="w-3.5 h-3.5" /> Notas da SEFAZ
+            </button>
+            <button type="button" onClick={() => setNova({ pessoa_id: null, fornecedor: null, modelo: '55', numero_nf: '', serie: '', data_emissao: hojeIso(), chave: '' })} title="Nota sem XML (papel, produtor ou NF-e sem o arquivo): digite o cabeçalho e os itens" className="shrink-0 flex items-center gap-1.5 h-[34px] px-3 rounded-lg font-semibold text-stone-600 dark:text-stone-300 border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer">
+              <Keyboard className="w-3.5 h-3.5" /> Digitar nota
             </button>
           </div>
         }
@@ -615,6 +816,30 @@ export default function EntradasPage() {
             </div>
           </div>
         </div>
+      )}
+      {nova && (
+        <ConfirmDialog titulo="Digitar nota" mensagem="Nota sem XML: informe o cabeçalho; os itens vêm na tela seguinte." confirmar="Criar entrada" onConfirmar={criarDigitada} onCancelar={() => setNova(null)}>
+          <div className="space-y-3">
+            <Campo rotulo="Fornecedor">
+              <CampoPesquisa autoFocus obrigatorio texto={nova.fornecedor ?? ''} vazio="Escolher fornecedor…" onAbrir={() => setPesquisaForn('nova')} />
+            </Campo>
+            <Campo rotulo="Modelo">
+              <select required value={nova.modelo} onChange={(e) => setNova({ ...nova, modelo: e.target.value, chave: e.target.value === '55' ? nova.chave : '' })} className={INPUT_CLASS}>
+                {MODELOS.map(([v, r]) => <option key={v} value={v}>{r}</option>)}
+              </select>
+            </Campo>
+            <div className="grid grid-cols-[1fr_5rem_9rem] gap-2">
+              <Campo rotulo="Número"><NumberField required value={nova.numero_nf} onChange={(v) => setNova({ ...nova, numero_nf: v })} className={INPUT_CLASS} /></Campo>
+              <Campo rotulo="Série"><input value={nova.serie} maxLength={3} onFocus={sel} onChange={(e) => setNova({ ...nova, serie: e.target.value })} className={INPUT_CLASS} /></Campo>
+              <Campo rotulo="Emissão"><DateField required value={nova.data_emissao} onChange={(v) => setNova({ ...nova, data_emissao: v })} /></Campo>
+            </div>
+            {nova.modelo === '55' && (
+              <Campo rotulo="Chave de acesso (opcional)">
+                <input value={nova.chave} inputMode="numeric" onFocus={sel} onChange={(e) => setNova({ ...nova, chave: e.target.value.replace(/\D/g, '').slice(0, 44) })} className={INPUT_CLASS + ' font-mono'} />
+              </Campo>
+            )}
+          </div>
+        </ConfirmDialog>
       )}
       {avisos}
     </div>

@@ -1,6 +1,6 @@
 // Conversão, custo e divergências da entrada de nota. Rodar:  npx tsx lib/entrada.test.ts
 import assert from 'node:assert/strict';
-import { avaliarItem, custoUnitario, dentroTolerancia, medioEntrada, medioEstorno, quantidadeEstoque, valorEstoque } from './entrada';
+import { avaliarItem, chaveNfeValida, custoUnitario, dentroTolerancia, medioEntrada, medioEstorno, quantidadeEstoque, valorEstoque, valorProduto } from './entrada';
 
 // Conversão: 10 CX de 12 = 120 UN; 2,5 FD de 24 = 60; fator 1 não muda; 3 × 0,3333 com 4 casas
 assert.equal(quantidadeEstoque(10, 12), 120);
@@ -68,5 +68,19 @@ assert.deepEqual(medioEstorno(120, 2.77, 120, 2.77), { custo_medio: 2.77, estoqu
 assert.deepEqual(medioEstorno(20, 2.77, 120, 2.77), { custo_medio: 2.77, estoque_valor: -277 });
 // Vendido abaixo do médio: o valor que sobra não fecha, mantém o médio
 assert.equal(medioEstorno(30, 2, 20, 5).custo_medio, 2);
+
+// Nota digitada: 3 × 10,333 = 30,999 → 31,00; 2,5 × 4,10 = 10,25
+assert.equal(valorProduto(3, 10.333), 31);
+assert.equal(valorProduto(2.5, 4.1), 10.25);
+// Chave de acesso: DV certo, DV errado, modelo 65 e tamanho errado
+const chave = '3526110000000000000155001000000123100000000';
+const dv = [...Array(10).keys()].find((d) => chaveNfeValida(chave + d))!;
+assert.ok(chaveNfeValida(chave + dv));
+assert.ok(!chaveNfeValida(chave + ((dv + 1) % 10)));
+assert.ok(!chaveNfeValida(chave.slice(0, 20) + '65' + chave.slice(22) + dv));
+assert.ok(!chaveNfeValida('123'));
+// DV calculado à mão: só o "55" (pesos 8 e 7) → 5×8 + 5×7 = 75; 75 mod 11 = 9; 11 − 9 = 2
+assert.ok(chaveNfeValida('0'.repeat(20) + '55' + '0'.repeat(21) + '2'));
+assert.ok(!chaveNfeValida('0'.repeat(20) + '55' + '0'.repeat(21) + '3'));
 
 console.log('entrada: ok');

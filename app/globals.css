@@ -172,6 +172,13 @@ body {
     @apply font-sans;
     scrollbar-width: none;
   }
+  /* Barras de rolagem no tom do tema (no escuro a nativa ficava branca) */
+  * {
+    scrollbar-color: rgba(120, 113, 108, 0.45) transparent;
+  }
+  .dark * {
+    scrollbar-color: rgba(168, 162, 158, 0.35) transparent;
+  }
 }
 
 @layer utilities {
@@ -230,17 +237,18 @@ body {
 
 /* Tabela de digitação com cara de planilha (itens, parcelas): o campo ocupa a célula inteira,
    sem moldura nem cantos; as linhas da tabela fazem a grade e a barra da esquerda continua */
-table.planilha td:has(input, select) {
+table.planilha td:has(input, select, .campo-botao) {
   padding: 0;
 }
-table.planilha :where(input, select) {
+table.planilha :where(input, select, .campo-botao) {
   border-top-width: 0 !important;
   border-right-width: 0 !important;
   border-bottom-width: 0 !important;
   border-radius: 0 !important;
 }
 /* Na célula não há borda: os 2px do foco vêm todos da sombra interna */
-table.planilha :where(input, select):focus {
+table.planilha :where(input, select):focus,
+table.planilha .campo-botao:focus-visible {
   box-shadow: inset 0 2px 0 var(--campo-cor), inset -2px 0 0 var(--campo-cor), inset 0 -2px 0 var(--campo-cor) !important;
 }
 

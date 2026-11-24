@@ -6,7 +6,7 @@ import { dataIso, falha, idOuNull, rota } from './http.js';
 import { PADRAO, SQL_LOCALIZACOES } from './config.js';
 import { RECEBIDO } from './pedidos.js';
 import { lerNfe, type Nfe } from './xmlNfe.js';
-import { avaliarItem, custoUnitario, quantidadeEstoque } from '../lib/entrada.js';
+import { avaliarItem, chaveNfeValida, custoUnitario, quantidadeEstoque, valorProduto } from '../lib/entrada.js';
 import { saldoItem } from '../lib/pedido.js';
 import { gerarParcelas } from '../lib/parcelas.js';
 import type { SessionData } from './session.js';
@@ -142,6 +142,45 @@ export async function gravarVinculo(c: Con, grupo: number, pessoa: number, it: a
   );
 }
 
+/** Modelos da nota digitada: NF-e sem o XML em mãos, nota fiscal modelo 1/1A (papel) e nota de produtor rural */
+const MODELOS_DIGITADOS = ['55', '01', '04'];
+
+/** Cabeçalho da nota digitada (origem manual), validado: fornecedor do grupo, número, série, emissão e a chave da NF-e */
+async function cabecalhoDigitado(c: Con, s: SessionData, b: any, entradaId: number | null) {
+  const pessoa_id = idOuNull(b.pessoa_id) ?? falha('Escolha o fornecedor.');
+  const [[f]]: any = await c.query(
+    'SELECT cpf_cnpj, nome FROM cad_pessoas WHERE id = ? AND grupo_id = ? AND is_fornecedor = 1 AND date_delete IS NULL', [pessoa_id, grupoDa(s)],
+  );
+  if (!f) falha('Fornecedor não encontrado neste grupo.');
+  const modelo = String(b.modelo ?? '');
+  if (!MODELOS_DIGITADOS.includes(modelo)) falha('Escolha o modelo da nota.');
+  const numero_nf = Number(b.numero_nf);
+  if (!(Number.isInteger(numero_nf) && numero_nf > 0 && numero_nf <= 999999999)) falha('Informe o número da nota.');
+  const serie = String(b.serie ?? '').trim().slice(0, 3) || null;
+  const data_emissao = dataIso(b.data_emissao, 'Emissão');
+  if (data_emissao > (await hojeSql(c))) falha('A emissão não pode ser futura.');
+  const doc = digitos(f.cpf_cnpj);
+  const chave = digitos(b.chave) || null;
+  if (chave) {
+    if (modelo !== '55') falha('Chave de acesso só na NF-e (modelo 55).');
+    if (!chaveNfeValida(chave)) falha('Chave de acesso inválida: confira os 44 dígitos.');
+    if (doc.length === 14 && chave.slice(6, 20) !== doc) falha('A chave de acesso é de outro emitente (o CNPJ não é o do fornecedor).');
+  }
+  const [[ja]]: any = await c.query(
+    `SELECT numero FROM com_entradas WHERE empresa_id = ? AND id <> ?
+        AND ((pessoa_id = ? AND modelo = ? AND COALESCE(serie, '') = ? AND numero_nf = ?) OR chave = ?)`,
+    [empresaDa(s), entradaId ?? 0, pessoa_id, modelo, serie ?? '', numero_nf, chave],
+  );
+  if (ja) falha(`Esta nota já tem a entrada ${ja.numero}.`, 409);
+  return { pessoa_id, emitente_cnpj: doc.slice(0, 14) || null, emitente_nome: String(f.nome ?? '').slice(0, 120), modelo, numero_nf, serie, data_emissao, chave };
+}
+
+/** Valor em reais digitado no item: não negativo, em centavos */
+const reais = (v: unknown, rot: string) => {
+  const n = Math.round(Number(v || 0) * 100) / 100;
+  return n >= 0 ? n : falha(`${rot}: valor inválido.`);
+};
+
 /** Entrada da filial, travada; só pendente ou em conferência */
 async function entradaAberta(c: Con, id: unknown, empresa: number, acao: string) {
   const [[e]]: any = await c.query('SELECT * FROM com_entradas WHERE id = ? AND empresa_id = ? FOR UPDATE', [id, empresa]);
@@ -253,6 +292,16 @@ export function createEntradasRouter() {
     return transacao((c) => importar(c, s, xml, distribuicao));
   }));
 
+  /** Nota sem XML (papel, produtor, NF-e sem o arquivo): cria só o cabeçalho; os itens vêm na conferência (PUT) */
+  r.post('/entradas/manual', rota(async (req, _res, s) => transacao(async (c) => {
+    const empresa = empresaDa(s);
+    const cab = await cabecalhoDigitado(c, s, req.body ?? {}, null);
+    const regras = await regrasDa(c, empresa);
+    return inserirNumerado(c, 'com_entradas', {
+      ...cab, data_entrada: await hojeSql(c), status: 'pendente', origem: 'manual', localizacao_id: regras.localizacao_padrao_id ?? null, usuario_id: s.userId ?? null,
+    }, empresa);
+  })));
+
   r.get('/entradas/:id', rota(async (req, _res, s) => {
     const empresa = empresaDa(s);
     const [[e]]: any = await pool.query(
@@ -321,6 +370,12 @@ export function createEntradasRouter() {
     const b = req.body ?? {};
     await transacao(async (c) => {
       const e = await entradaAberta(c, req.params.id, empresa, 'ser alterada');
+      const digitada = e.origem === 'manual';
+      if (digitada) {
+        const cab = await cabecalhoDigitado(c, s, b, e.id);
+        await c.query('UPDATE com_entradas SET ? WHERE id = ?', [cab, e.id]);
+        Object.assign(e, cab);
+      }
       const hoje = await hojeSql(c);
       const data_entrada = dataIso(b.data_entrada, 'Data de entrada');
       if (data_entrada > hoje) falha('A data de entrada não pode ser futura.');
@@ -331,13 +386,52 @@ export function createEntradasRouter() {
         if (!ok.length) falha('Localização: escolha uma localização física desta filial.');
       }
 
-      const [rows]: any = await c.query('SELECT * FROM com_entrada_itens WHERE entrada_id = ? ORDER BY item', [e.id]);
       const enviados: any[] = Array.isArray(b.itens) ? b.itens : [];
       const ids = [...new Set(enviados.map((i) => idOuNull(i.produto_id)).filter(Boolean))];
-      const [prods]: any = ids.length ? await c.query('SELECT id, controla_lote FROM cad_produtos WHERE id IN (?) AND grupo_id = ?', [ids, grupo]) : [[]];
+      const [prods]: any = ids.length ? await c.query(
+        `SELECT p.id, p.controla_lote, p.nome, COALESCE(um.sigla, 'UN') AS unidade FROM cad_produtos p
+           LEFT JOIN cad_produtos_unidades_medida um ON um.id = p.unidade_id WHERE p.id IN (?) AND p.grupo_id = ?`,
+        [ids, grupo],
+      ) : [[]];
       if (prods.length !== ids.length) falha('Produto não encontrado neste grupo.');
       const [vars]: any = ids.length ? await c.query('SELECT id, produto_id FROM cad_produtos_variantes WHERE produto_id IN (?)', [ids]) : [[]];
-      const [embs]: any = ids.length ? await c.query('SELECT id, produto_id, fator FROM cad_produtos_embalagens WHERE produto_id IN (?)', [ids]) : [[]];
+      const [embs]: any = ids.length ? await c.query('SELECT id, produto_id, sigla, fator FROM cad_produtos_embalagens WHERE produto_id IN (?)', [ids]) : [[]];
+
+      // Nota digitada: os itens da tela substituem os gravados (inclui, altera e tira); os valores digitados ficam nas
+      // colunas *_xml, como se viessem da nota. O produto, a embalagem e o pedido seguem pela conferência abaixo.
+      if (digitada) {
+        if (!enviados.length) falha('Inclua pelo menos um item.');
+        for (const i of enviados) if (!Number(i.id)) i.id = null; // item novo da tela vem com id 0
+        const ficam = enviados.map((i) => idOuNull(i.id)).filter(Boolean);
+        await c.query('DELETE FROM com_entrada_itens WHERE entrada_id = ? AND id NOT IN (?)', [e.id, ficam.length ? ficam : [0]]);
+        const [[mx]]: any = await c.query('SELECT COALESCE(MAX(item), 0) AS item FROM com_entrada_itens WHERE entrada_id = ?', [e.id]);
+        let proximo = Number(mx.item);
+        for (const [k, it] of enviados.entries()) {
+          const rot = `Item ${k + 1}`;
+          const prod = prods.find((x: any) => x.id === idOuNull(it.produto_id)) ?? falha(`${rot}: escolha o produto.`);
+          const emb = embs.find((x: any) => x.id === idOuNull(it.embalagem_id) && x.produto_id === prod.id);
+          const quantidade = Number(it.quantidade_xml);
+          if (!(quantidade > 0 && quantidade < 1e11)) falha(`${rot}: informe a quantidade.`);
+          const preco = Number(it.preco_unitario_xml);
+          if (!(preco >= 0 && preco < 1e11)) falha(`${rot}: preço unitário inválido.`);
+          const valores = {
+            descricao_xml: String(prod.nome ?? '').slice(0, 120), unidade_xml: String(emb?.sigla ?? prod.unidade).slice(0, 6),
+            quantidade_xml: quantidade, preco_unitario_xml: preco, valor_produto: valorProduto(quantidade, preco),
+            valor_desconto: reais(it.valor_desconto, `${rot}: desconto`), valor_frete: reais(it.valor_frete, `${rot}: frete`),
+            valor_seguro: reais(it.valor_seguro, `${rot}: seguro`), valor_outras: reais(it.valor_outras, `${rot}: outras despesas`),
+            valor_ipi: reais(it.valor_ipi, `${rot}: IPI`), valor_icms_st: reais(it.valor_icms_st, `${rot}: ICMS ST`),
+          };
+          if (valores.valor_desconto > valores.valor_produto) falha(`${rot}: o desconto passa o valor do produto.`);
+          const id = idOuNull(it.id);
+          if (id) await c.query('UPDATE com_entrada_itens SET ? WHERE id = ? AND entrada_id = ?', [valores, id, e.id]);
+          else it.id = ((await c.query('INSERT INTO com_entrada_itens SET ?', [{ ...valores, entrada_id: e.id, item: ++proximo }])) as any)[0].insertId;
+        }
+        // Renumera 1, 2, 3… sem buraco do item tirado (crescente: o número novo nunca é de outra linha ainda não renumerada)
+        await c.query('SET @n = 0');
+        await c.query('UPDATE com_entrada_itens SET item = (@n := @n + 1) WHERE entrada_id = ? ORDER BY item', [e.id]);
+      }
+
+      const [rows]: any = await c.query('SELECT * FROM com_entrada_itens WHERE entrada_id = ? ORDER BY item', [e.id]);
       const pedIds = enviados.map((i) => idOuNull(i.pedido_item_id)).filter(Boolean);
       const [peds]: any = pedIds.length && e.pessoa_id ? await c.query(
         `SELECT i.id, i.produto_id, i.variante_id FROM com_pedido_itens i JOIN com_pedidos p ON p.id = i.pedido_id
@@ -354,7 +448,8 @@ export function createEntradasRouter() {
         const embalagem_id = produto_id ? idOuNull(it.embalagem_id) : null;
         if (variante_id && !vars.some((v: any) => v.id === variante_id && v.produto_id === produto_id)) falha(`${rot}: a variante não é deste produto.`);
         const emb = embalagem_id ? embs.find((x: any) => x.id === embalagem_id && x.produto_id === produto_id) ?? falha(`${rot}: a embalagem não é deste produto.`) : null;
-        const fator = emb ? Number(emb.fator) : Number(it.fator);
+        // Digitada sem embalagem: a quantidade já está na unidade do produto
+        const fator = emb ? Number(emb.fator) : digitada ? 1 : Number(it.fator);
         if (produto_id && !(fator > 0 && fator < 1e11)) falha(`${rot}: informe o fator (quantas unidades de estoque vêm em 1 ${row.unidade_xml || 'unidade da nota'}).`);
         const pedido_item_id = produto_id ? idOuNull(it.pedido_item_id) : null;
         if (pedido_item_id) {
@@ -380,6 +475,17 @@ export function createEntradasRouter() {
         }
       }
       await recalcular(c, e.id, empresa);
+      if (digitada) {
+        await c.query(
+          `UPDATE com_entradas e JOIN (
+             SELECT SUM(valor_produto) p, SUM(valor_desconto) d, SUM(valor_frete) f, SUM(valor_seguro) s, SUM(valor_outras) o, SUM(valor_ipi) i, SUM(valor_icms_st) st
+               FROM com_entrada_itens WHERE entrada_id = ?) t
+           SET e.valor_produtos = t.p, e.valor_desconto = t.d, e.valor_frete = t.f, e.valor_seguro = t.s, e.valor_outras = t.o, e.valor_ipi = t.i,
+               e.valor_icms_st = t.st, e.valor_total = t.p - t.d + t.f + t.s + t.o + t.i + t.st
+           WHERE e.id = ?`,
+          [e.id, e.id],
+        );
+      }
 
       const parcelas: any[] = Array.isArray(b.parcelas) ? b.parcelas : [];
       await c.query('DELETE FROM com_entrada_parcelas WHERE entrada_id = ?', [e.id]);

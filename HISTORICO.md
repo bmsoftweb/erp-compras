@@ -2,6 +2,12 @@
 
 Mais recente primeiro. PATCH a cada envio ao GitHub; MAJOR/MINOR só quando pedido.
 
+## 0.1.3 — 2026-11-24
+
+- Entrada digitada: botão "Digitar nota" inclui a compra sem XML (NF-e, nota modelo 1/1A ou de produtor), com fornecedor, número, série, emissão e chave opcional (dígito e CNPJ conferidos). Os itens são digitados na tela (produto, unidade, quantidade, preço, desconto, frete, IPI, ICMS ST e outras) e seguem a mesma conferência, lançamento e estorno da nota importada.
+- Nota lançada ou estornada: os campos da grade de itens ficam bloqueados.
+- Barras de rolagem no tom do tema (no escuro a nativa ficava branca); o campo de produto da grade segue o visual dos outros campos.
+
 ## 0.1.2 — 2026-11-23
 
 - Marca BM: textos citam o "BM-Master"; o log do servidor diz "erp-compras".

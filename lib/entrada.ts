@@ -105,3 +105,15 @@ export function medioEstorno(qtdAntes: number, medioAntes: number, q: number, cu
   const medio = qtd > 0 && valor > 0 ? casas(valor / qtd, 6) : medioAntes;
   return { custo_medio: medio, estoque_valor: casas(qtd * medio, 2) };
 }
+
+/** Nota digitada: valor do produto = quantidade × preço unitário, em centavos */
+export const valorProduto = (quantidade: number | string, preco: number | string) => casas(Number(quantidade) * Number(preco), 2);
+
+/** Chave de acesso da NF-e: 44 dígitos, modelo 55 nas posições 21-22 e o dígito verificador (módulo 11, pesos 2 a 9) */
+export function chaveNfeValida(chave: string) {
+  if (!/^\d{44}$/.test(chave) || chave.slice(20, 22) !== '55') return false;
+  let soma = 0;
+  for (let i = 42, peso = 2; i >= 0; i--, peso = peso === 9 ? 2 : peso + 1) soma += Number(chave[i]) * peso;
+  const dv = 11 - (soma % 11);
+  return (dv >= 10 ? 0 : dv) === Number(chave[43]);
+}
