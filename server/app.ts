@@ -7,6 +7,9 @@ import { createProdutosFornecedoresRouter } from './produtosFornecedores.js';
 import { createPedidosRouter } from './pedidos.js';
 import { createEntradasRouter } from './entradas.js';
 import { createEstoqueRouter } from './estoque.js';
+import { createXmlsRouter } from './xmls.js';
+import { createCotacoesRouter } from './cotacoes.js';
+import { createPessoasRouter } from './pessoas.js';
 
 /**
  * App Express só com a API (/api/*). Usado pelo servidor local (server.ts), que põe o front-end por cima,
@@ -25,6 +28,9 @@ export function createApp() {
   app.use('/api', createPedidosRouter());
   app.use('/api', createEntradasRouter());
   app.use('/api', createEstoqueRouter());
+  app.use('/api', createXmlsRouter());
+  app.use('/api', createCotacoesRouter());
+  app.use('/api', createPessoasRouter());
 
   // API desconhecida: 404 em JSON em vez de cair no index.html
   app.use('/api', (_req, res) => res.status(404).json({ error: 'Rota não encontrada' }));

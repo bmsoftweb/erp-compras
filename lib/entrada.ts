@@ -30,6 +30,19 @@ export function valorEstoque(v: ValoresItem) {
 /** Custo por unidade de estoque, com 6 casas (coluna custo_unitario) */
 export const custoUnitario = (v: ValoresItem, qtdEstoque: number) => (qtdEstoque > 0 ? casas(valorEstoque(v) / qtdEstoque, 6) : 0);
 
+/** Retenções da NFS-e (colunas de com_entradas), com o rótulo da tela */
+export const RETENCOES = [
+  ['valor_iss_retido', 'ISS'], ['valor_inss_retido', 'INSS'], ['valor_ir_retido', 'IR'],
+  ['valor_pis_retido', 'PIS'], ['valor_cofins_retido', 'COFINS'], ['valor_csll_retido', 'CSLL'],
+] as const;
+export type CampoRetencao = (typeof RETENCOES)[number][0];
+
+/** Soma das retenções, em reais */
+export const totalRetido = (v: Partial<Record<CampoRetencao, number | string>>) => RETENCOES.reduce((s, [c]) => s + centavos(v[c]), 0) / 100;
+
+/** Valor a pagar ao fornecedor: total da nota − retenções (sem retenção, o próprio total) */
+export const aPagarDe = (v: { valor_total: number | string } & Partial<Record<CampoRetencao, number | string>>) => (centavos(v.valor_total) - Math.round(totalRetido(v) * 100)) / 100;
+
 /** |real − previsto| cabe em pct% do previsto? */
 export const dentroTolerancia = (previsto: number, real: number, pct: number) => Math.abs(real - previsto) <= Math.abs(previsto) * (Number(pct) || 0) / 100 + 1e-9;
 

@@ -2,6 +2,20 @@
 
 Mais recente primeiro. PATCH a cada envio ao GitHub; MAJOR/MINOR só quando pedido.
 
+## 0.1.4 — 2026-11-25
+
+- Integração com o erp-financ (FINANC_URL e FINANC_CHAVE_API): entrada lançada vira conta a pagar; o estorno é recusado
+  se alguma parcela já foi paga no financeiro e, se não, cancela o título.
+- Cotações: itens × fornecedores convidados, link de resposta sem login (60 dias), envio por e-mail pelo SMTP da filial,
+  WhatsApp ou cópia do link; mapa com vencedor por item e pedido rascunho por fornecedor ao fechar.
+- Baixar XMLs: NF-e e CT-e pela distribuição DF-e da SEFAZ e NFS-e pelo ADN, com "Dar entrada" na nota completa.
+- Entrada de NFS-e (sempre uso e consumo) com retenções; parcelas fecham com o valor a pagar.
+- Finalidade da entrada: revenda (movimenta o estoque) ou uso e consumo (só fecha a nota).
+- Pré-cadastro de produto na entrada, marcado para revisão.
+- Tela de Fornecedores (a mesma de Pessoas do erp-vendas, já no filtro de fornecedores).
+- Coluna Ações com ações desativadas no lugar e modo botões.
+- Conferência do destinatário da nota ("A nota não é para esta filial") continua desligada para testes.
+
 ## 0.1.3 — 2026-11-24
 
 - Entrada digitada: botão "Digitar nota" inclui a compra sem XML (NF-e, nota modelo 1/1A ou de produtor), com fornecedor, número, série, emissão e chave opcional (dígito e CNPJ conferidos). Os itens são digitados na tela (produto, unidade, quantidade, preço, desconto, frete, IPI, ICMS ST e outras) e seguem a mesma conferência, lançamento e estorno da nota importada.

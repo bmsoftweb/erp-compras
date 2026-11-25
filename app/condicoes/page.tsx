@@ -120,7 +120,7 @@ export default function CondicoesPage() {
           acoes={(r) => (
             <>
               <BotaoAcao icone={Pencil} titulo="Editar" descricao="Abre a condição para edição" onClick={() => abrir(r)} />
-              {Number(r.ativo) ? <BotaoAcao icone={Trash2} titulo="Excluir" descricao="Inativa a condição (pede confirmação)" tom="perigo" onClick={() => setExcluir(r)} /> : <Vazio />}
+              {Number(r.ativo) ? <BotaoAcao icone={Trash2} titulo="Excluir" descricao="Inativa a condição (pede confirmação)" tom="perigo" onClick={() => setExcluir(r)} /> : <Vazio icone={Trash2} titulo="Excluir" />}
             </>
           )}
         />

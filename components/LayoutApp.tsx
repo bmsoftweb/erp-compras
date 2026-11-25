@@ -10,8 +10,11 @@ import { RodapeSistema } from '@/components/RodapeSistema';
  */
 
 const TELAS: Record<string, { titulo: string; subtitulo: string; semCabecalho?: boolean }> = {
+  '/cotacoes': { titulo: 'Cotações', subtitulo: 'Preços pedidos a vários fornecedores; o vencedor de cada item vira pedido' },
   '/pedidos': { titulo: 'Pedidos de compra', subtitulo: 'Pedidos ao fornecedor; o número vai no xPed da nota' },
   '/entradas': { titulo: 'Entradas de nota', subtitulo: 'Notas do fornecedor: conferência, vínculo com o pedido e lançamento no estoque' },
+  '/xmls': { titulo: 'Baixar XMLs', subtitulo: 'NF-e e CT-e da SEFAZ e NFS-e do ADN em que a filial aparece' },
+  '/fornecedores': { titulo: 'Fornecedores', subtitulo: 'Cadastro de pessoas do grupo (o mesmo do BM-Vendas e do CRM), aberto nos fornecedores' },
   '/produtos-fornecedores': { titulo: 'Produtos × fornecedores', subtitulo: 'Código do fornecedor, embalagem de compra e último preço' },
   '/condicoes': { titulo: 'Condições de pagamento', subtitulo: 'Prazos combinados com os fornecedores' },
   '/configuracoes': { titulo: 'Configurações', subtitulo: 'Tolerâncias, entrada sem pedido e padrões da filial' },

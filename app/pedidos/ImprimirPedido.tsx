@@ -5,7 +5,7 @@ import { api, dataBr, docBr, foneBr, moeda, qtd } from '@/lib/api';
 
 /**
  * Impressão do pedido de compra (modelo do ImprimirDav do erp-vendas): A4 pelo navegador (Ctrl+P / botão Imprimir,
- * que também salva em PDF), sem o menu do app. O número sai grande, com o pedido de informá-lo no xPed da NF-e.
+ * que também salva em PDF), sem o menu do app. O número sai grande; o pedido de informá-lo no xPed da NF-e vai no rodapé.
  */
 const FRETE: Record<number, string> = { 9: 'Sem frete', 0: 'Por conta do remetente (CIF)', 1: 'Por conta do destinatário (FOB)', 2: 'Por conta de terceiros', 3: 'Próprio do remetente', 4: 'Próprio do destinatário' };
 const cepBr = (v: unknown) => String(v ?? '').replace(/\D/g, '').replace(/^(\d{5})(\d{3})$/, '$1-$2');
@@ -57,9 +57,6 @@ export default function ImprimirPedido() {
           </div>
         </div>
 
-        <div className="my-2 border-2 border-black px-3 py-2 text-center font-bold">
-          Informe o número {d.numero} no campo xPed (pedido de compra) da NF-e e o número de cada item abaixo no nItemPed.
-        </div>
         {aviso && <p className="my-2 text-center text-base font-bold">{aviso}</p>}
 
         {/* Fornecedor */}
@@ -129,6 +126,11 @@ export default function ImprimirPedido() {
             <p className="whitespace-pre-line">{d.observacoes_fornecedor}</p>
           </div>
         )}
+
+        {/* Rodapé */}
+        <div className="mt-4 border-2 border-black px-3 py-2 text-center font-bold">
+          Informe o número {d.numero} no campo xPed (pedido de compra) da NF-e e o número de cada item acima no nItemPed.
+        </div>
       </div>
     </div>
   );

@@ -3,7 +3,7 @@ import React, { useLayoutEffect, useState } from 'react';
 import { usePathname, useRouter } from '@/lib/nav';
 import Link from '@/lib/link';
 import {
-  ClipboardList, FileInput, Link2, CalendarClock, Settings, ShoppingBag,
+  ClipboardList, CloudDownload, Scale, Building2, FileInput, Link2, CalendarClock, Settings, ShoppingBag,
   LogOut, Menu, X, User, Sun, Moon, ChevronLeft, ChevronRight, type LucideIcon,
 } from 'lucide-react';
 import { useTheme } from '@/context/ThemeContext';
@@ -18,13 +18,16 @@ const GRUPOS: { titulo: string; itens: Item[] }[] = [
   {
     titulo: 'Compras',
     itens: [
+      { name: 'Cotações', icon: Scale, href: '/cotacoes' },
       { name: 'Pedidos de compra', icon: ClipboardList, href: '/pedidos' },
       { name: 'Entradas de nota', icon: FileInput, href: '/entradas' },
+      { name: 'Baixar XMLs', icon: CloudDownload, href: '/xmls' },
     ],
   },
   {
     titulo: 'Cadastros',
     itens: [
+      { name: 'Fornecedores', icon: Building2, href: '/fornecedores' },
       { name: 'Produtos × fornecedores', icon: Link2, href: '/produtos-fornecedores' },
       { name: 'Condições de pagamento', icon: CalendarClock, href: '/condicoes' },
       { name: 'Configurações', icon: Settings, href: '/configuracoes' },

@@ -76,7 +76,7 @@ export async function hojeSql(c: Pick<mysql.PoolConnection, 'query'>): Promise<s
 }
 
 /** Insere com o próximo número da filial (MAX+1 na transação); colisão de número (dois ao mesmo tempo) tenta de novo */
-export async function inserirNumerado(c: mysql.PoolConnection, tabela: 'com_pedidos' | 'com_entradas', dados: Record<string, unknown>, empresa: number): Promise<{ id: number; numero: number }> {
+export async function inserirNumerado(c: mysql.PoolConnection, tabela: 'com_pedidos' | 'com_entradas' | 'com_cotacoes', dados: Record<string, unknown>, empresa: number): Promise<{ id: number; numero: number }> {
   // ponytail: MAX+1 com nova tentativa, como a venda do erp-vendas; contador próprio se a concorrência crescer
   for (let tentativa = 0; ; tentativa++) {
     const [[m]]: any = await c.query(`SELECT COALESCE(MAX(numero), 0) + 1 AS n FROM ${tabela} WHERE empresa_id = ?`, [empresa]);

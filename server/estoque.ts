@@ -9,6 +9,7 @@ import { gravarVinculo, loteDe, recalcular, regrasDa } from './entradas.js';
 import { medioEntrada, medioEstorno } from '../lib/entrada.js';
 import { situacaoPedido } from '../lib/pedido.js';
 import type { SessionData } from './session.js';
+import { cancelarTitulo, gerarTitulo, podeCancelarTitulo } from './financ.js';
 
 /**
  * Lançamento da entrada no estoque e estorno, cada um numa transação. Grava no formato do erp-estoque/erp-vendas
@@ -20,6 +21,8 @@ import type { SessionData } from './session.js';
 const REF = 'com_entrada';
 const qtdBr = (v: number) => v.toLocaleString('pt-BR', { maximumFractionDigits: 4 });
 const NOME_DIV: Record<string, string> = { quantidade: 'quantidade', preco: 'preço', sem_pedido: 'sem pedido', produto: 'produto' };
+/** Último preço do vínculo do fornecedor: líquido de desconto, por unidade da nota */
+const precoCompra = (it: any) => Math.round(((Number(it.valor_produto) - Number(it.valor_desconto)) / Number(it.quantidade_xml)) * 10000) / 10000;
 
 /** Pedidos ligados aos itens da entrada, travados */
 async function pedidosDa(c: PoolConnection, entradaId: number) {
@@ -108,9 +111,13 @@ export async function lancarEntrada(c: PoolConnection, s: SessionData, id: unkno
   if (!['pendente', 'em_conferencia'].includes(e.status)) falha(`A entrada ${e.numero} está ${e.status}: não pode ser lançada.`, 409);
   if (!e.pessoa_id) falha('Cadastre o fornecedor da nota antes de lançar.');
 
-  const loc = e.localizacao_id ?? (await regrasDa(c, empresa)).localizacao_padrao_id;
-  const [fisica]: any = loc ? await c.query(`${SQL_LOCALIZACOES.replace(' ORDER BY codigo', '')} AND id = ?`, [empresa, loc]) : [[]];
-  if (!fisica.length) falha('Escolha a localização de destino (física, desta filial): a filial não tem localização padrão nas Configurações.');
+  // Uso e consumo: o lançamento só fecha a nota (pedido, vínculo do fornecedor, parcelas), sem estoque
+  const usoConsumo = e.finalidade === 'uso_consumo';
+  const loc = usoConsumo ? e.localizacao_id : e.localizacao_id ?? (await regrasDa(c, empresa)).localizacao_padrao_id;
+  if (!usoConsumo) {
+    const [fisica]: any = loc ? await c.query(`${SQL_LOCALIZACOES.replace(' ORDER BY codigo', '')} AND id = ?`, [empresa, loc]) : [[]];
+    if (!fisica.length) falha('Escolha a localização de destino (física, desta filial): a filial não tem localização padrão nas Configurações.');
+  }
 
   const peds = await pedidosDa(c, e.id);
   const fechado = peds.find((p) => !['aprovado', 'enviado', 'parcial'].includes(p.status));
@@ -123,7 +130,7 @@ export async function lancarEntrada(c: PoolConnection, s: SessionData, id: unkno
        FROM com_entrada_itens i LEFT JOIN cad_produtos p ON p.id = i.produto_id WHERE i.entrada_id = ? ORDER BY i.item`,
     [e.id],
   );
-  for (const it of itens) {
+  for (const it of usoConsumo ? [] : itens) {
     if (!it.produto_id) falha(`Item ${it.item}: associe o produto antes de lançar.`);
     if (!it.variante_id && Number(it.variantes)) falha(`Item ${it.item}: escolha a variante.`);
     if (Number(it.controla_lote) && !it.lote_id && !it.lote_xml) falha(`Item ${it.item}: informe o lote.`);
@@ -142,6 +149,10 @@ export async function lancarEntrada(c: PoolConnection, s: SessionData, id: unkno
 
   const usuario = (s.userName || 'Compras').slice(0, 100);
   for (const it of itens) {
+    if (usoConsumo) {
+      if (it.produto_id && it.codigo_fornecedor) await gravarVinculo(c, grupo, e.pessoa_id, it, { preco: precoCompra(it), data: e.data_entrada });
+      continue;
+    }
     const q = Number(it.quantidade_estoque);
     const custo = Number(it.custo_unitario);
     const variante = it.variante_id ?? null;
@@ -160,9 +171,7 @@ export async function lancarEntrada(c: PoolConnection, s: SessionData, id: unkno
     });
     await c.query('UPDATE com_entrada_itens SET lote_id = ? WHERE id = ?', [lote, it.id]);
     if (it.codigo_fornecedor) {
-      await gravarVinculo(c, grupo, e.pessoa_id, it, {
-        preco: Math.round(((Number(it.valor_produto) - Number(it.valor_desconto)) / Number(it.quantidade_xml)) * 10000) / 10000, data: e.data_entrada,
-      });
+      await gravarVinculo(c, grupo, e.pessoa_id, it, { preco: precoCompra(it), data: e.data_entrada });
     }
   }
   await c.query("UPDATE com_entradas SET status = 'lancada', localizacao_id = ?, lancada_em = NOW(), lancada_por = ? WHERE id = ?", [loc, s.userId ?? null, e.id]);
@@ -184,7 +193,9 @@ export async function estornarEntrada(c: PoolConnection, s: SessionData, id: unk
   if (!motivo) falha('Informe o motivo do estorno.');
 
   const peds = await pedidosDa(c, e.id);
-  const [itens]: any = await c.query('SELECT * FROM com_entrada_itens WHERE entrada_id = ? AND lote_id IS NOT NULL AND quantidade_estoque > 0 ORDER BY item', [e.id]);
+  // Uso e consumo não entrou no estoque: o estorno só reabre o saldo do pedido
+  const [itens]: any = e.finalidade === 'uso_consumo' ? [[]]
+    : await c.query('SELECT * FROM com_entrada_itens WHERE entrada_id = ? AND lote_id IS NOT NULL AND quantidade_estoque > 0 ORDER BY item', [e.id]);
   if (!confirmado) {
     // Por lote: dois itens no mesmo lote somam
     const porLote = new Map<number, number>();
@@ -218,8 +229,18 @@ export async function estornarEntrada(c: PoolConnection, s: SessionData, id: unk
 export function createEstoqueRouter() {
   const r = Router();
   /** { motivo? }: motivo da liberação, quando há divergência fora da tolerância */
-  r.post('/entradas/:id/lancar', rota((req, _res, s) => transacao((c) => lancarEntrada(c, s, req.params.id, req.body?.motivo))));
-  /** { motivo, confirmar? }: confirmar = estornar mesmo que o saldo do lote fique negativo */
-  r.post('/entradas/:id/estornar', rota((req, _res, s) => transacao((c) => estornarEntrada(c, s, req.params.id, req.body?.motivo, req.body?.confirmar === true))));
+  // Contas a pagar no erp-financ depois de gravar (ele lê a entrada lançada); fora do ar, a rodada dele cria depois
+  r.post('/entradas/:id/lancar', rota(async (req, _res, s) => {
+    const x = await transacao((c) => lancarEntrada(c, s, req.params.id, req.body?.motivo));
+    await gerarTitulo(empresaDa(s), Number(req.params.id));
+    return x;
+  }));
+  /** { motivo, confirmar? }: confirmar = estornar mesmo que o saldo do lote fique negativo. Parcela já paga no financeiro impede. */
+  r.post('/entradas/:id/estornar', rota(async (req, _res, s) => {
+    await podeCancelarTitulo(empresaDa(s), Number(req.params.id));
+    const x = await transacao((c) => estornarEntrada(c, s, req.params.id, req.body?.motivo, req.body?.confirmar === true));
+    if (!('ja_estornada' in x)) await cancelarTitulo(empresaDa(s), Number(req.params.id), `Entrada ${x.numero} estornada: ${String(req.body?.motivo ?? '').trim()}`);
+    return x;
+  }));
   return r;
 }

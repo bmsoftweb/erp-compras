@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { CloudDownload, Eye, Keyboard, PackageCheck, Pencil, Plus, Save, Trash2, Undo2, UserPlus, X } from 'lucide-react';
+import { useSearchParams } from 'react-router-dom';
+import { ClipboardList, CloudDownload, Eye, Keyboard, PackageCheck, Pencil, Plus, Save, Trash2, Undo2, UserPlus, X } from 'lucide-react';
 import { useRefreshDaTela } from '@/components/LayoutApp';
 import { ListaCrm } from '@/components/ListaCrm';
 import { TelaCheia, SecaoCrm, GradeCampos, Campo, INPUT_CLASS } from '@/components/FormCrm';
@@ -9,9 +10,10 @@ import { AvisoErro } from '@/components/AvisoErro';
 import { PesquisaCatalogo } from '@/components/PesquisaCatalogo';
 import { CampoPesquisa } from '@/components/CampoPesquisa';
 import { NumberField } from '@/components/NumberField';
+import { Toggle } from '@/components/Toggle';
 import { DateField } from '@/components/DateField';
 import { api, dataBr, docBr, hojeIso, moeda, qtd } from '@/lib/api';
-import { custoUnitario, quantidadeEstoque, valorEstoque, valorProduto } from '@/lib/entrada';
+import { aPagarDe, custoUnitario, quantidadeEstoque, RETENCOES, totalRetido, valorEstoque, valorProduto } from '@/lib/entrada';
 import { FORMAS_PAGAMENTO, gerarParcelas, somaParcelas, somarDias } from '@/lib/parcelas';
 
 interface Embalagem { id: number; sigla: string; fator: string | number }
@@ -24,18 +26,24 @@ interface Item {
   variante_id: number | ''; embalagem_id: number | ''; fator: string | number; pedido_item_id: number | '';
   lote_numero: string; lote_validade: string; divergencia: string | null; avisos: string[]; pedido_numero: number | null; pedido_item: number | null;
   variantes: { id: number; nome_adicional: string | null; ativo?: number }[]; embalagens: Embalagem[];
+  ncm?: string | null; cest?: string | null;
+  /** Produto pré-cadastrado na entrada, ainda sem a revisão do cadastro */
+  pre_cadastro?: number | null;
   /** Pedido escolhido pela tela (o usuário confirma ao salvar) */
   sugerido?: boolean;
 }
-interface PedidoAberto { id: number; item: number; numero: number; produto_id: number; variante_id: number | null; unidade: string; saldo: number; prazos: string | null; forma_pagamento: string | null; condicao: string | null }
+interface PedidoAberto {
+  id: number; item: number; numero: number; produto_id: number; variante_id: number | null; embalagem_id: number | null; unidade: string; saldo: number;
+  quantidade: string; preco_unitario: string; valor_desconto: string; prazos: string | null; forma_pagamento: string | null; condicao: string | null }
 interface Parcela { documento: string | null; vencimento: string; forma_pagamento: string | null; valor: string | number }
 /** Cabeçalho da nota digitada (sem XML) */
 interface Cabecalho { pessoa_id: number | null; fornecedor: string | null; modelo: string; numero_nf: number | string; serie: string; data_emissao: string; chave: string }
 interface Entrada {
-  id: number; numero: number; status: string; origem: string; modelo: string; chave: string | null; numero_nf: number | string; serie: string; natureza: string | null;
+  id: number; numero: number; status: string; origem: string; modelo: string; chave: string | null; numero_nf: number | string; serie: string; natureza: string | null; finalidade: Finalidade;
   data_emissao: string; data_entrada: string; emitente_cnpj: string; emitente_nome: string; pessoa_id: number | null; fornecedor: string | null;
   emitente_cadastrado: { id: number; nome: string } | null; localizacao_id: number | ''; observacoes: string; motivo_estorno: string | null;
   valor_produtos: string; valor_desconto: string; valor_frete: string; valor_seguro: string; valor_outras: string; valor_ipi: string; valor_icms_st: string; valor_total: string;
+  valor_iss_retido: string; valor_inss_retido: string; valor_ir_retido: string; valor_pis_retido: string; valor_cofins_retido: string; valor_csll_retido: string;
   itens: Item[]; pedidos: PedidoAberto[]; parcelas: Parcela[]; localizacoes: { id: number; codigo: string; descricao: string | null }[];
 }
 
@@ -46,8 +54,15 @@ const SITUACAO: Record<string, [string, string]> = {
   estornada: ['Estornada', 'bg-stone-100 text-stone-600 dark:bg-stone-800 dark:text-stone-300'],
   recusada: ['Recusada', 'bg-rose-50 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300'],
 };
+/** Revenda/industrialização movimenta o estoque; uso e consumo só fecha a nota (produto opcional) */
+type Finalidade = 'revenda' | 'uso_consumo';
+const FINALIDADES: Record<Finalidade, string> = { revenda: 'Revenda / industrialização', uso_consumo: 'Uso e consumo' };
+/** Entrada que se lança ou estorna, da lista ou da tela */
+type Lancavel = { id: number; numero: number; finalidade?: Finalidade };
 const DIVERGENCIA: Record<string, string> = { produto: 'Produto', sem_pedido: 'Sem pedido', quantidade: 'Quantidade', preco: 'Preço' };
-const MODELOS: [string, string][] = [['55', 'NF-e (sem o XML)'], ['01', 'Nota fiscal modelo 1/1A'], ['04', 'Nota de produtor']];
+const MODELOS: [string, string][] = [['55', 'NF-e (sem o XML)'], ['01', 'Nota fiscal modelo 1/1A'], ['04', 'Nota de produtor'], ['SE', 'NFS-e (nota de serviço)']];
+/** NFS-e: serviço sem estoque (uso e consumo), produto opcional, com retenções */
+const NFSE = 'SE';
 /** Valores do item digitado que entram no total (produto vem de quantidade × preço) */
 const VALORES_ITEM = [['valor_desconto', 'Desconto'], ['valor_frete', 'Frete'], ['valor_ipi', 'IPI'], ['valor_icms_st', 'ICMS ST'], ['valor_outras', 'Outras']] as const;
 /** Item digitado com o valor do produto refeito na hora (quantidade × preço) */
@@ -78,11 +93,16 @@ export default function EntradasPage() {
   const [confirma, setConfirma] = useState<{ titulo: string; mensagem: string; rotulo: string; perigo?: boolean; acao: () => Promise<void> } | null>(null);
   const [motivo, setMotivo] = useState<{ tipo: 'liberacao' | 'estorno'; r: { id: number; numero: number }; texto: string; mensagem: string } | null>(null);
   const [linhaProduto, setLinhaProduto] = useState<number | null>(null);
+  /** Pré-cadastro do produto do item k (diálogo), com os dados da nota */
+  const [pre, setPre] = useState<{ k: number; sku: string; nome: string; unidade_id: number | ''; codigo_barras: string; ncm: string; cest: string; controla_lote: boolean; preco_custo: string } | null>(null);
+  const [unidades, setUnidades] = useState<{ id: number; sigla: string; nome: string }[]>([]);
   const [sefaz, setSefaz] = useState<any[] | null>(null);
   /** Diálogo "Digitar nota" (cabeçalho da nota sem XML) */
   const [nova, setNova] = useState<Cabecalho | null>(null);
   /** Pesquisa de fornecedor aberta: para o diálogo da nota nova ou para a nota digitada aberta */
   const [pesquisaForn, setPesquisaForn] = useState<'nova' | 'form' | null>(null);
+  /** Diálogo "Trazer itens do pedido" da nota digitada: número do pedido escolhido ('' = nenhum ainda) */
+  const [trazer, setTrazer] = useState<number | '' | null>(null);
   const arquivo = useRef<HTMLInputElement>(null);
 
   const carregar = useCallback(async () => {
@@ -117,6 +137,15 @@ export default function EntradasPage() {
       setErro(e.message);
     }
   };
+
+  // Vindo de outra tela (Baixar XMLs) com ?abrir=<id>: abre a entrada e limpa o parâmetro
+  const [params, setParams] = useSearchParams();
+  useEffect(() => {
+    const id = Number(params.get('abrir'));
+    if (!id) return;
+    setParams({}, { replace: true });
+    void abrir(id);
+  }, [params]);
 
   const importar = async (corpo: { xml?: string; distribuicao_id?: number }) => {
     try {
@@ -180,10 +209,13 @@ export default function EntradasPage() {
         // Digitada: unidade e preço da última compra deste fornecedor (vínculo); sem ela, a unidade do produto e o custo do cadastro
         const v = d.vinculos.find((x: any) => !x.variante_id || d.variantes.some((y: any) => y.id === x.variante_id));
         const emb = d.embalagens.find((e: Embalagem) => e.id === v?.embalagem_id);
+        // NFS-e: a descrição e o valor já digitados do serviço ficam
+        const servico = form!.modelo === NFSE;
         const novo: Item = {
-          ...it, produto_id: d.id, produto_nome: d.nome, descricao_xml: d.nome, unidade_produto: d.unidade, controla_lote: d.controla_lote,
+          ...it, produto_id: d.id, produto_nome: d.nome, descricao_xml: servico && it.descricao_xml ? it.descricao_xml : d.nome, unidade_produto: d.unidade, controla_lote: d.controla_lote, pre_cadastro: d.pre_cadastro,
           variante_id: v?.variante_id ?? (d.variantes.length === 1 ? d.variantes[0].id : ''), embalagem_id: emb?.id ?? '', fator: emb ? emb.fator : 1,
-          unidade_xml: emb?.sigla ?? d.unidade, preco_unitario_xml: String(Math.round(Number(v?.ultimo_preco ?? Number(d.preco_custo) * Number(emb?.fator ?? 1)) * 100) / 100 || ''),
+          unidade_xml: emb?.sigla ?? d.unidade,
+          preco_unitario_xml: servico && Number(it.preco_unitario_xml) ? it.preco_unitario_xml : String(Math.round(Number(v?.ultimo_preco ?? Number(d.preco_custo) * Number(emb?.fator ?? 1)) * 100) / 100 || ''),
           variantes: d.variantes, embalagens: d.embalagens, lote_numero: '', lote_validade: '', pedido_item_id: '', sugerido: false,
         };
         const c = candidatos(form!, novo).find((x) => x.saldo > 0);
@@ -194,7 +226,7 @@ export default function EntradasPage() {
       const emb = d.embalagens.find((e: Embalagem) => e.sigla.trim().toUpperCase() === un);
       const fator = emb ? emb.fator : String(d.unidade).toUpperCase() === un ? 1 : '';
       const novo: Item = {
-        ...it, produto_id: d.id, produto_nome: d.nome, unidade_produto: d.unidade, controla_lote: d.controla_lote,
+        ...it, produto_id: d.id, produto_nome: d.nome, unidade_produto: d.unidade, controla_lote: d.controla_lote, pre_cadastro: d.pre_cadastro,
         variante_id: d.variantes.length === 1 ? d.variantes[0].id : '', embalagem_id: emb?.id ?? '', fator,
         variantes: d.variantes, embalagens: d.embalagens, lote_numero: '', lote_validade: '', pedido_item_id: '', sugerido: false,
       };
@@ -205,6 +237,52 @@ export default function EntradasPage() {
     } catch (e: any) {
       setErro(e.message);
     }
+  };
+
+  /** Produto que não existe: pré-cadastro com o que a nota traz (unidade pela sigla da nota, custo por unidade da nota) */
+  const abrirPre = async (k: number) => {
+    try {
+      const un = unidades.length ? unidades : await api('/api/produtos/unidades');
+      setUnidades(un);
+      const it = form!.itens[k];
+      const q = Number(it.quantidade_xml);
+      setPre({
+        k, sku: '', nome: it.descricao_xml, codigo_barras: it.gtin ?? '', ncm: it.ncm ?? '', cest: it.cest ?? '', controla_lote: !!it.lote_xml,
+        unidade_id: un.find((u: any) => u.sigla.trim().toUpperCase() === it.unidade_xml.trim().toUpperCase())?.id ?? '',
+        preco_custo: q > 0 ? String(Math.round(custoUnitario(it, q) * 100) / 100) : '',
+      });
+    } catch (e: any) {
+      setErro(e.message);
+    }
+  };
+  const gravarPre = async () => {
+    const { k, ...corpo } = pre!;
+    const r = await api('/api/produtos/pre-cadastro', 'POST', corpo);
+    setPre(null);
+    setOk(`Produto pré-cadastrado e associado ao item ${k + 1}. Falta a revisão no cadastro de produtos.`);
+    await escolherProduto(k, { id: r.id });
+  };
+
+  /** Itens do pedido que faltam receber e ainda não estão na nota: entram ligados a ele, com a embalagem, o saldo,
+   *  o preço e o desconto proporcional ao saldo; as linhas sem produto saem */
+  const trazerPedido = async () => {
+    if (!trazer) throw new Error('Escolha o pedido.');
+    const usados = new Set(form!.itens.map((i) => i.pedido_item_id));
+    const abertos = form!.pedidos.filter((p) => p.numero === trazer && p.saldo > 0 && !usados.has(p.id));
+    const prods: any[] = await Promise.all([...new Set(abertos.map((p) => p.produto_id))].map((id) => api(`/api/produtos/${id}/compra`)));
+    const novos: Item[] = abertos.map((p) => {
+      const d = prods.find((x) => x.id === p.produto_id);
+      const emb = d.embalagens.find((e: Embalagem) => e.id === p.embalagem_id);
+      const desconto = Number(p.valor_desconto) * p.saldo / Number(p.quantidade);
+      return {
+        ...ITEM_NOVO, item: 0, produto_id: d.id, produto_nome: d.nome, descricao_xml: d.nome, unidade_produto: d.unidade, controla_lote: d.controla_lote,
+        variante_id: p.variante_id ?? '', embalagem_id: emb?.id ?? '', fator: emb ? emb.fator : 1, unidade_xml: emb?.sigla ?? d.unidade,
+        quantidade_xml: String(p.saldo), preco_unitario_xml: String(Math.round(Number(p.preco_unitario) * 100) / 100),
+        valor_desconto: String(Math.round(desconto * 100) / 100), variantes: d.variantes, embalagens: d.embalagens, pedido_item_id: p.id,
+      };
+    });
+    setForm((f) => (f ? { ...f, itens: [...f.itens.filter((i) => i.produto_id || (f.modelo === NFSE && i.descricao_xml.trim())), ...novos].map((it, j) => ({ ...it, item: j + 1 })) } : f));
+    setTrazer(null);
   };
 
   const salvar = async () => {
@@ -252,20 +330,25 @@ export default function EntradasPage() {
       },
     });
 
-  const lancado = async (r: { id: number; numero: number }, corpo: { motivo?: string }) => {
+  const lancado = async (r: Lancavel, corpo: { motivo?: string }) => {
     await api(`/api/entradas/${r.id}/lancar`, 'POST', corpo);
     setConfirma(null);
     setMotivo(null);
-    setOk(`Entrada ${r.numero} lançada no estoque.`);
+    setOk(`Entrada ${r.numero} lançada${usoConsumo(r) ? ' como uso e consumo (sem estoque)' : ' no estoque'}.`);
     await carregar();
     if (form?.id === r.id) await abrir(r.id);
   };
 
+  /** Na tela vale a finalidade escolhida agora (ainda não gravada); na lista, a gravada */
+  const usoConsumo = (r: Lancavel) => (form?.id === r.id ? form.finalidade : r.finalidade) === 'uso_consumo';
+
   /** Lança no estoque (na tela, grava a conferência antes); divergência fora da tolerância pede o motivo da liberação */
-  const lancar = (r: { id: number; numero: number }) =>
+  const lancar = (r: Lancavel) =>
     setConfirma({
-      titulo: 'Lançar no estoque', rotulo: 'Lançar',
-      mensagem: `Lançar a entrada ${r.numero} no estoque? As quantidades entram na localização de destino e o custo médio é recalculado. Depois, só estornando.`,
+      titulo: usoConsumo(r) ? 'Lançar uso e consumo' : 'Lançar no estoque', rotulo: 'Lançar',
+      mensagem: usoConsumo(r)
+        ? `Lançar a entrada ${r.numero} como uso e consumo? A nota é fechada sem mexer no estoque (nem saldo, nem custo médio). Depois, só estornando.`
+        : `Lançar a entrada ${r.numero} no estoque? As quantidades entram na localização de destino e o custo médio é recalculado. Depois, só estornando.`,
       acao: async () => {
         if (form?.id === r.id) await api(`/api/entradas/${r.id}`, 'PUT', form);
         try {
@@ -287,8 +370,13 @@ export default function EntradasPage() {
     if (form?.id === r.id) await abrir(r.id);
   };
 
-  const estornar = (r: { id: number; numero: number }) =>
-    setMotivo({ tipo: 'estorno', r, texto: '', mensagem: `Estornar a entrada ${r.numero}? Sai do estoque o que esta nota pôs, o custo médio é desfeito e o saldo volta ao pedido. A entrada fica na lista como estornada.` });
+  const estornar = (r: Lancavel) =>
+    setMotivo({
+      tipo: 'estorno', r, texto: '',
+      mensagem: usoConsumo(r)
+        ? `Estornar a entrada ${r.numero}? É de uso e consumo: o estoque não muda, só o saldo volta ao pedido. A entrada fica na lista como estornada.`
+        : `Estornar a entrada ${r.numero}? Sai do estoque o que esta nota pôs, o custo médio é desfeito e o saldo volta ao pedido. A entrada fica na lista como estornada.`,
+    });
 
   const confirmarMotivo = async () => {
     const m = motivo!;
@@ -332,7 +420,7 @@ export default function EntradasPage() {
   if (form) {
     const editavel = ABERTAS.includes(form.status);
     const digitada = form.origem === 'manual';
-    const titulo = `Entrada ${form.numero} · NF ${form.numero_nf}${form.serie ? `/${form.serie}` : ''}`;
+    const titulo = `Entrada ${form.numero} · ${form.modelo === NFSE ? 'NFS-e' : 'NF'} ${form.numero_nf}${form.serie ? `/${form.serie}` : ''}`;
     // Digitada: totais refeitos na hora pelos itens da tela (o servidor grava os mesmos ao salvar)
     const itensValor = digitada ? form.itens.map(comValor) : form.itens;
     const soma = (campo: keyof Item) => Math.round(itensValor.reduce((t, it) => t + Number(it[campo] || 0) * 100, 0)) / 100;
@@ -340,12 +428,22 @@ export default function EntradasPage() {
     const totais = digitada
       ? { valor_produtos: soma('valor_produto'), valor_desconto: soma('valor_desconto'), valor_frete: soma('valor_frete'), valor_seguro: soma('valor_seguro'), valor_outras: soma('valor_outras'), valor_ipi: soma('valor_ipi'), valor_icms_st: soma('valor_icms_st') }
       : form;
+    const servico = form.modelo === NFSE;
+    // NFS-e: as parcelas pagam o total menos as retenções
+    const retido = servico ? totalRetido(form) : 0;
+    const aPagar = servico ? aPagarDe({ ...form, valor_total: total }) : total;
     const somaParc = somaParcelas(form.parcelas.map((p) => p.valor));
-    const difParcelas = form.parcelas.length ? Math.round((total - somaParc) * 100) / 100 : 0;
+    const difParcelas = form.parcelas.length ? Math.round((aPagar - somaParc) * 100) / 100 : 0;
+    // Pedidos do fornecedor com item a receber que ainda não está na nota: [número, itens, condição]
+    const pedidosAbertos = Object.values(form.pedidos.reduce<Record<number, [number, number, string | null]>>((acc, p) => {
+      if (p.saldo > 0 && !form.itens.some((i) => i.pedido_item_id === p.id)) (acc[p.numero] ??= [p.numero, 0, p.condicao])[1]++;
+      return acc;
+    }, {}));
     const novoItem = () => {
       const k = form.itens.length;
-      muda('itens', [...form.itens, { ...ITEM_NOVO, item: k + 1 }]);
-      setLinhaProduto(k);
+      muda('itens', [...form.itens, { ...ITEM_NOVO, item: k + 1, ...(servico && { quantidade_xml: '1' }) }]);
+      // NFS-e: o serviço vai pela descrição; o produto é opcional
+      if (!servico) setLinhaProduto(k);
     };
     const removerItem = (k: number) => setConfirma({
       titulo: 'Remover item', perigo: true, rotulo: 'Remover',
@@ -365,6 +463,14 @@ export default function EntradasPage() {
         )}
       </td>
     );
+    /** Embaixo do produto: botão de pré-cadastro (item sem produto) ou o aviso de que falta revisar o cadastro */
+    const preCadastro = (it: Item, k: number) =>
+      !it.produto_id ? editavel && (
+        <button type="button" onClick={() => abrirPre(k)} title="O produto não existe: cadastra o básico com os dados da nota para alguém do cadastro revisar depois"
+          className="flex items-center gap-1 text-[11px] font-semibold text-blue-600 hover:underline cursor-pointer">
+          <Plus className="w-3 h-3" /> Pré-cadastrar produto
+        </button>
+      ) : Number(it.pre_cadastro) ? <p className="text-[11px] text-amber-700 dark:text-amber-400">Pré-cadastro: falta a revisão do cadastro</p> : null;
     const celPedido = (it: Item, k: number) => (
       <td>
         {it.produto_id && !editavel ? (
@@ -383,7 +489,7 @@ export default function EntradasPage() {
     );
     const celLote = (it: Item, k: number) => (
       <td className="space-y-1">
-        {it.produto_id && !Number(it.controla_lote) ? (
+        {form.finalidade === 'uso_consumo' ? null : it.produto_id && !Number(it.controla_lote) ? (
           <p className="pt-1 text-stone-500" title="Produto sem controle de lote: entra no lote 0, mesmo com lote no XML">Lote 0</p>
         ) : it.lote_xml ? (
           <p className="pt-1">{it.lote_xml}{it.validade_xml ? <span className="text-stone-500"> · val. {dataBr(it.validade_xml)}</span> : ''}</p>
@@ -420,9 +526,10 @@ export default function EntradasPage() {
           salvando={salvando}
           acoes={
             editavel ? (
-              <button type="button" onClick={() => lancar(form)} disabled={salvando} title="Grava a conferência e lança as quantidades no estoque, com o custo médio"
+              <button type="button" onClick={() => lancar(form)} disabled={salvando}
+                title={form.finalidade === 'uso_consumo' ? 'Grava a conferência e fecha a nota de uso e consumo, sem mexer no estoque' : 'Grava a conferência e lança as quantidades no estoque, com o custo médio'}
                 className="flex items-center gap-1.5 px-4 py-2.5 rounded-lg text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 transition-colors cursor-pointer disabled:opacity-40">
-                <PackageCheck className="w-3.5 h-3.5" /><span>Lançar no estoque</span>
+                <PackageCheck className="w-3.5 h-3.5" /><span>{form.finalidade === 'uso_consumo' ? 'Lançar (uso e consumo)' : 'Lançar no estoque'}</span>
               </button>
             ) : form.status === 'lancada' ? (
               <button type="button" onClick={() => estornar(form)} title="Tira do estoque o que a nota pôs e devolve o saldo ao pedido (pede o motivo)"
@@ -490,29 +597,44 @@ export default function EntradasPage() {
                       : <Campo rotulo="Natureza"><input disabled value={form.natureza ?? ''} className={INPUT_CLASS} /></Campo>}
                   </>
                 )}
-                <Campo rotulo="Localização de destino">
-                  <select value={form.localizacao_id} onChange={(e) => muda('localizacao_id', Number(e.target.value) || '')} className={INPUT_CLASS}>
-                    <option value="">Escolha…</option>
-                    {form.localizacoes.map((l) => <option key={l.id} value={l.id}>{l.descricao ? `${l.codigo} — ${l.descricao}` : l.codigo}</option>)}
+                <Campo rotulo="Finalidade">
+                  <select required value={form.finalidade} onChange={(e) => muda('finalidade', e.target.value as Finalidade)} className={INPUT_CLASS} disabled={servico}
+                    title={servico ? 'NFS-e é serviço: não entra no estoque' : 'Uso e consumo não movimenta o estoque: o lançamento só fecha a nota e associar o produto é opcional'}>
+                    {Object.entries(FINALIDADES).map(([v, r]) => <option key={v} value={v}>{r}</option>)}
                   </select>
                 </Campo>
+                {form.finalidade !== 'uso_consumo' && (
+                  <Campo rotulo="Localização de destino">
+                    <select value={form.localizacao_id} onChange={(e) => muda('localizacao_id', Number(e.target.value) || '')} className={INPUT_CLASS}>
+                      <option value="">Escolha…</option>
+                      {form.localizacoes.map((l) => <option key={l.id} value={l.id}>{l.descricao ? `${l.codigo} — ${l.descricao}` : l.codigo}</option>)}
+                    </select>
+                  </Campo>
+                )}
               </GradeCampos>
             </SecaoCrm>
 
             <SecaoCrm
               titulo="Itens"
               direita={digitada && editavel && (
-                <button type="button" onClick={novoItem} title="Inclui um item e abre a pesquisa de produto" className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40 cursor-pointer">
-                  <Plus className="w-3.5 h-3.5" /> Item
-                </button>
+                <div className="flex gap-1">
+                  {pedidosAbertos.length > 0 && (
+                    <button type="button" onClick={() => setTrazer(pedidosAbertos.length === 1 ? pedidosAbertos[0][0] : '')} title="Traz os itens que faltam receber de um pedido deste fornecedor" className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40 cursor-pointer">
+                      <ClipboardList className="w-3.5 h-3.5" /> Do pedido
+                    </button>
+                  )}
+                  <button type="button" onClick={novoItem} title="Inclui um item e abre a pesquisa de produto" className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40 cursor-pointer">
+                    <Plus className="w-3.5 h-3.5" /> Item
+                  </button>
+                </div>
               )}
             >
               <fieldset disabled={!editavel} className="overflow-x-auto rounded-lg border border-stone-200 dark:border-stone-800 min-w-0">
                 {digitada ? (
-                  <table className="planilha w-full text-xs border-collapse min-w-[104rem]">
+                  <table className="planilha w-full text-xs border-collapse min-w-[109rem]">
                     <thead className="bg-stone-50 dark:bg-stone-950 text-stone-600 dark:text-stone-300">
                       <tr className={TH}>
-                        <th className="w-8 text-right">#</th>
+                        <th className="w-8 text-center">#</th>
                         <th className="min-w-64 text-left">Produto</th>
                         <th className="w-32 text-left">Unidade</th>
                         <th className="w-28 text-right">Quantidade</th>
@@ -520,7 +642,7 @@ export default function EntradasPage() {
                         {VALORES_ITEM.map(([c, r]) => <th key={c} className="w-24 text-right">{r}</th>)}
                         <th className="w-28 text-right">Valor</th>
                         <th className="w-28 text-right">Estoque</th>
-                        <th className="w-52 text-left">Pedido</th>
+                        <th className="w-72 min-w-72 text-left">Pedido</th>
                         <th className="w-44 text-left">Lote</th>
                         <th className="w-48 text-left">Conferência</th>
                         {editavel && <th className="w-10" />}
@@ -531,9 +653,13 @@ export default function EntradasPage() {
                         const q = it.produto_id && Number(it.fator) > 0 ? quantidadeEstoque(it.quantidade_xml || 0, it.fator) : 0;
                         return (
                           <tr key={it.id || `novo-${k}`} className={TD}>
-                            <td className="text-right text-stone-500 pt-2">{k + 1}</td>
+                            <td className="text-center !align-middle text-stone-500">{k + 1}</td>
                             <td className="space-y-1">
-                              <CampoPesquisa obrigatorio texto={it.produto_nome ?? ''} vazio="Escolher produto…" onAbrir={() => editavel && setLinhaProduto(k)} />
+                              {servico && (
+                                <input required value={it.descricao_xml} maxLength={120} placeholder="Descrição do serviço" onFocus={sel} onChange={(e) => mudaItem(k, { descricao_xml: e.target.value })} className={INPUT_CLASS} />
+                              )}
+                              <CampoPesquisa obrigatorio={!servico} texto={it.produto_nome ?? ''} vazio={servico ? 'Produto (opcional)…' : 'Escolher produto…'} onAbrir={() => editavel && setLinhaProduto(k)} />
+                              {!servico && preCadastro(it, k)}
                               {it.produto_id && it.variantes.length > 0 && (
                                 <select value={it.variante_id} onChange={(e) => mudaItem(k, { variante_id: Number(e.target.value) || '', pedido_item_id: '', sugerido: false })} className={INPUT_CLASS}>
                                   <option value="">Variante…</option>
@@ -578,15 +704,15 @@ export default function EntradasPage() {
                     </tbody>
                   </table>
                 ) : (
-                  <table className="planilha w-full text-xs border-collapse min-w-[84rem]">
+                  <table className="planilha w-full text-xs border-collapse min-w-[89rem]">
                     <thead className="bg-stone-50 dark:bg-stone-950 text-stone-600 dark:text-stone-300">
                       <tr className={TH}>
-                        <th className="w-8 text-right">#</th>
+                        <th className="w-8 text-center">#</th>
                         <th className="text-left min-w-56">Na nota</th>
                         <th className="w-64 text-left">Produto</th>
                         <th className="w-44 text-left">Embalagem / fator</th>
                         <th className="w-28 text-right">Estoque</th>
-                        <th className="w-52 text-left">Pedido</th>
+                        <th className="w-72 min-w-72 text-left">Pedido</th>
                         <th className="w-44 text-left">Lote</th>
                         <th className="w-56 text-left">Conferência</th>
                       </tr>
@@ -596,7 +722,7 @@ export default function EntradasPage() {
                         const q = it.produto_id && Number(it.fator) > 0 ? quantidadeEstoque(it.quantidade_xml, it.fator) : 0;
                         return (
                           <tr key={it.id} className={TD}>
-                            <td className="text-right text-stone-500 pt-2">{it.item}</td>
+                            <td className="text-center !align-middle text-stone-500">{it.item}</td>
                             <td>
                               <p className="font-semibold">{it.descricao_xml}</p>
                               <p className="text-[11px] text-stone-500">
@@ -605,7 +731,8 @@ export default function EntradasPage() {
                               <p className="tabular-nums">{qtd(it.quantidade_xml)} {it.unidade_xml} × {Number(it.preco_unitario_xml).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 4 })} = <b>{moeda(it.valor_produto)}</b></p>
                             </td>
                             <td className="space-y-1">
-                              <CampoPesquisa obrigatorio texto={it.produto_nome ?? ''} vazio="Associar produto…" onAbrir={() => editavel && setLinhaProduto(k)} />
+                              <CampoPesquisa obrigatorio={form.finalidade !== 'uso_consumo'} texto={it.produto_nome ?? ''} vazio={form.finalidade === 'uso_consumo' ? 'Produto (opcional)…' : 'Associar produto…'} onAbrir={() => editavel && setLinhaProduto(k)} />
+                              {preCadastro(it, k)}
                               {it.produto_id && it.variantes.length > 0 && (
                                 <select value={it.variante_id} onChange={(e) => mudaItem(k, { variante_id: Number(e.target.value) || '', pedido_item_id: '', sugerido: false })} className={INPUT_CLASS}>
                                   <option value="">Variante…</option>
@@ -652,16 +779,33 @@ export default function EntradasPage() {
               </div>
             </SecaoCrm>
 
+            {servico && (
+              <SecaoCrm titulo="Retenções">
+                <GradeCampos>
+                  {RETENCOES.map(([campo, rot]) => (
+                    <Campo key={campo} rotulo={`${rot} retido`}>
+                      <NumberField value={form[campo]} scale={2} onChange={(v) => muda(campo, v)} className={INPUT_CLASS} disabled={!digitada} />
+                    </Campo>
+                  ))}
+                </GradeCampos>
+                <div className="mt-3 flex flex-wrap justify-end gap-x-6 gap-y-2 text-xs">
+                  <span>Total retido <b className="tabular-nums">{moeda(retido)}</b></span>
+                  <span className="text-sm" title="Total da nota menos as retenções: é o que se paga ao prestador; as retenções o tomador recolhe">A pagar ao prestador <b className="tabular-nums">{moeda(aPagar)}</b></span>
+                </div>
+                {aPagar < 0 && <p className="mt-2 text-xs text-rose-600">As retenções passam o total da nota.</p>}
+              </SecaoCrm>
+            )}
+
             <SecaoCrm
               titulo="Parcelas"
               direita={editavel && (
                 <div className="flex gap-1">
                   {condicao && (
-                    <button type="button" onClick={() => muda('parcelas', gerarParcelas(condicao.prazos, total, form.data_emissao, condicao.forma_pagamento || 'Boleto').map((p) => ({ ...p, documento: null })))} title={`Condição do pedido ${condicao.numero}: ${condicao.condicao}`} className="px-3 py-1.5 rounded-lg text-xs font-semibold text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40 cursor-pointer">
+                    <button type="button" onClick={() => muda('parcelas', gerarParcelas(condicao.prazos, aPagar, form.data_emissao, condicao.forma_pagamento || 'Boleto').map((p) => ({ ...p, documento: null })))} title={`Condição do pedido ${condicao.numero}: ${condicao.condicao}`} className="px-3 py-1.5 rounded-lg text-xs font-semibold text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40 cursor-pointer">
                       Gerar pela condição do pedido
                     </button>
                   )}
-                  <button type="button" onClick={() => muda('parcelas', [...form.parcelas, { documento: null, vencimento: form.data_emissao, forma_pagamento: 'Boleto', valor: Math.max(total - somaParc, 0) }])} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40 cursor-pointer">
+                  <button type="button" onClick={() => muda('parcelas', [...form.parcelas, { documento: null, vencimento: form.data_emissao, forma_pagamento: 'Boleto', valor: Math.max(aPagar - somaParc, 0) }])} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40 cursor-pointer">
                     <Plus className="w-3.5 h-3.5" /> Parcela
                   </button>
                 </div>
@@ -672,14 +816,14 @@ export default function EntradasPage() {
                   <table className="planilha w-full text-xs border-collapse">
                     <thead className="bg-stone-50 dark:bg-stone-950 text-stone-600 dark:text-stone-300">
                       <tr className={TH}>
-                        <th className="w-10 text-right">#</th><th className="w-36 text-left">Duplicata</th><th className="w-40 text-center">Vencimento</th><th className="min-w-40 text-left">Forma</th><th className="w-32 text-right">Valor</th>
+                        <th className="w-10 text-center">#</th><th className="w-36 text-left">Duplicata</th><th className="w-40 text-center">Vencimento</th><th className="min-w-40 text-left">Forma</th><th className="w-32 text-right">Valor</th>
                         {editavel && <th className="w-10" />}
                       </tr>
                     </thead>
                     <tbody>
                       {form.parcelas.map((p, k) => (
                         <tr key={k} className={TD}>
-                          <td className="text-right text-stone-500">{k + 1}</td>
+                          <td className="text-center !align-middle text-stone-500">{k + 1}</td>
                           <td><input value={p.documento ?? ''} maxLength={60} onFocus={sel} onChange={(e) => mudaParcela(k, 'documento', e.target.value)} className={INPUT_CLASS} /></td>
                           <td><DateField required value={p.vencimento} onChange={(v) => mudaParcela(k, 'vencimento', v)} /></td>
                           <td>
@@ -706,7 +850,7 @@ export default function EntradasPage() {
               )}
               {difParcelas !== 0 && (
                 <p className="mt-2 text-xs text-amber-700 dark:text-amber-400">
-                  As parcelas somam {moeda(somaParc)}; {difParcelas > 0 ? `faltam ${moeda(difParcelas)}` : `passam ${moeda(-difParcelas)}`} do total da nota ({moeda(total)}).
+                  As parcelas somam {moeda(somaParc)}; {difParcelas > 0 ? `faltam ${moeda(difParcelas)}` : `passam ${moeda(-difParcelas)}`} {servico ? `do valor a pagar (${moeda(aPagar)}: total menos as retenções)` : `do total da nota (${moeda(total)})`}.
                 </p>
               )}
             </SecaoCrm>
@@ -723,6 +867,56 @@ export default function EntradasPage() {
 
         {linhaProduto !== null && (
           <PesquisaCatalogo tipo="produtos" titulo={digitada ? `Produto do item ${linhaProduto + 1}` : `Associar: ${form.itens[linhaProduto].descricao_xml}`} onEscolher={(p) => escolherProduto(linhaProduto, p)} onFechar={() => setLinhaProduto(null)} />
+        )}
+        {pre && (
+          <ConfirmDialog titulo="Pré-cadastrar produto" tom="normal" confirmar="Pré-cadastrar e associar" onConfirmar={gravarPre} onCancelar={() => setPre(null)}
+            mensagem="Cadastra o básico com os dados da nota e associa ao item. O produto fica marcado para revisão: grupo tributário, preço de venda e o resto do cadastro ficam para quem cuida do cadastro de produtos.">
+            <div className="space-y-3">
+              <div className="grid grid-cols-[9rem_1fr] gap-2">
+                <Campo rotulo="SKU">
+                  <input autoFocus={!pre.sku} value={pre.sku} maxLength={60} placeholder="Automático" title="Em branco, o sistema gera SKU-000123 (123 = código do produto)" onFocus={sel} onChange={(e) => setPre({ ...pre, sku: e.target.value })} className={INPUT_CLASS} />
+                </Campo>
+                <Campo rotulo="Nome">
+                  <input autoFocus={!!pre.sku && !pre.nome} required value={pre.nome} maxLength={200} onFocus={sel} onChange={(e) => setPre({ ...pre, nome: e.target.value })} className={INPUT_CLASS} data-obrigatorio="" />
+                </Campo>
+              </div>
+              <div className="grid grid-cols-[9rem_1fr] gap-2">
+                <Campo rotulo="Unidade">
+                  <select required value={pre.unidade_id} onChange={(e) => setPre({ ...pre, unidade_id: Number(e.target.value) || '' })} className={INPUT_CLASS} title="Unidade de estoque; se a nota vem em caixa, cadastre a embalagem no estoque">
+                    <option value="">Escolha…</option>
+                    {unidades.map((u) => <option key={u.id} value={u.id}>{u.sigla} · {u.nome}</option>)}
+                  </select>
+                </Campo>
+                <Campo rotulo="Código de barras (GTIN)">
+                  <input value={pre.codigo_barras} inputMode="numeric" maxLength={14} placeholder="Sem GTIN" onFocus={sel} onChange={(e) => setPre({ ...pre, codigo_barras: e.target.value.replace(/\D/g, '') })} className={INPUT_CLASS} />
+                </Campo>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <Campo rotulo="NCM">
+                  <input value={pre.ncm} inputMode="numeric" maxLength={8} onFocus={sel} onChange={(e) => setPre({ ...pre, ncm: e.target.value.replace(/\D/g, '') })} className={INPUT_CLASS} />
+                </Campo>
+                <Campo rotulo="CEST">
+                  <input value={pre.cest} inputMode="numeric" maxLength={7} onFocus={sel} onChange={(e) => setPre({ ...pre, cest: e.target.value.replace(/\D/g, '') })} className={INPUT_CLASS} />
+                </Campo>
+                <Campo rotulo="Custo">
+                  <NumberField value={pre.preco_custo} scale={2} onChange={(v) => setPre({ ...pre, preco_custo: v })} className={INPUT_CLASS} />
+                </Campo>
+              </div>
+              <Toggle checked={pre.controla_lote} onChange={(v) => setPre({ ...pre, controla_lote: v })} label="Controla lote" />
+            </div>
+          </ConfirmDialog>
+        )}
+        {trazer !== null && (
+          <ConfirmDialog titulo="Trazer itens do pedido" mensagem="Entram os itens que faltam receber, já ligados ao pedido, com a quantidade do saldo e o preço do pedido. Confira e ajuste pela nota." confirmar="Trazer" tom="normal" onConfirmar={trazerPedido} onCancelar={() => setTrazer(null)}>
+            <Campo rotulo="Pedido">
+              <select autoFocus required value={trazer} onChange={(e) => setTrazer(Number(e.target.value) || '')} className={INPUT_CLASS}>
+                <option value="">Escolha…</option>
+                {pedidosAbertos.map(([n, itens, condicao]) => (
+                  <option key={n} value={n}>{`Pedido ${n} · ${itens} ${itens === 1 ? 'item' : 'itens'} a receber${condicao ? ` · ${condicao}` : ''}`}</option>
+                ))}
+              </select>
+            </Campo>
+          </ConfirmDialog>
         )}
         {avisos}
       </>
@@ -765,6 +959,7 @@ export default function EntradasPage() {
           { key: 'data_emissao', label: 'Emissão', alinhar: 'centro', largura: 100, render: (r) => dataBr(r.data_emissao) },
           { key: 'fornecedor', label: 'Fornecedor', largura: 260 },
           { key: 'valor_total', label: 'Total', alinhar: 'numero', largura: 110, render: (r) => moeda(r.valor_total) },
+          { key: 'finalidade', label: 'Finalidade', largura: 120, render: (r) => FINALIDADES[r.finalidade as Finalidade] ?? '' },
           { key: 'divergencias', label: 'Divergências', alinhar: 'numero', largura: 100, render: (r) => (Number(r.divergencias) ? <b className="text-rose-600">{r.divergencias}</b> : '') },
           { key: 'status', label: 'Situação', alinhar: 'centro', largura: 120, render: (r) => <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${SITUACAO[r.status]?.[1] ?? ''}`}>{SITUACAO[r.status]?.[0] ?? r.status}</span> },
         ]}
@@ -773,9 +968,9 @@ export default function EntradasPage() {
           <>
             {ABERTAS.includes(r.status) ? <BotaoAcao icone={PackageCheck} titulo="Lançar no estoque" descricao="Lança a conferência gravada no estoque, com o custo médio (pede confirmação)" tom="verde" onClick={() => lancar(r)} />
               : r.status === 'lancada' ? <BotaoAcao icone={Undo2} titulo="Estornar" descricao="Tira do estoque o que a nota pôs e devolve o saldo ao pedido (pede o motivo)" tom="perigo" onClick={() => estornar(r)} />
-              : <Vazio />}
+              : <Vazio icone={PackageCheck} titulo="Lançar no estoque" />}
             <BotaoAcao icone={ABERTAS.includes(r.status) ? Pencil : Eye} titulo={ABERTAS.includes(r.status) ? 'Conferir' : 'Consultar'} descricao="Abre a nota para associar os produtos e conferir com o pedido" onClick={() => abrir(r.id)} />
-            {ABERTAS.includes(r.status) ? <BotaoAcao icone={Trash2} titulo="Excluir" descricao="Apaga a entrada ainda não lançada (pede confirmação)" tom="perigo" onClick={() => excluir(r)} /> : <Vazio />}
+            {ABERTAS.includes(r.status) ? <BotaoAcao icone={Trash2} titulo="Excluir" descricao="Apaga a entrada ainda não lançada (pede confirmação)" tom="perigo" onClick={() => excluir(r)} /> : <Vazio icone={Trash2} titulo="Excluir" />}
           </>
         )}
       />
@@ -818,13 +1013,13 @@ export default function EntradasPage() {
         </div>
       )}
       {nova && (
-        <ConfirmDialog titulo="Digitar nota" mensagem="Nota sem XML: informe o cabeçalho; os itens vêm na tela seguinte." confirmar="Criar entrada" onConfirmar={criarDigitada} onCancelar={() => setNova(null)}>
+        <ConfirmDialog titulo="Digitar nota" mensagem="Nota sem XML: informe o cabeçalho; os itens vêm na tela seguinte." confirmar="Criar entrada" tom="normal" onConfirmar={criarDigitada} onCancelar={() => setNova(null)}>
           <div className="space-y-3">
             <Campo rotulo="Fornecedor">
               <CampoPesquisa autoFocus obrigatorio texto={nova.fornecedor ?? ''} vazio="Escolher fornecedor…" onAbrir={() => setPesquisaForn('nova')} />
             </Campo>
             <Campo rotulo="Modelo">
-              <select required value={nova.modelo} onChange={(e) => setNova({ ...nova, modelo: e.target.value, chave: e.target.value === '55' ? nova.chave : '' })} className={INPUT_CLASS}>
+              <select required value={nova.modelo} onChange={(e) => setNova({ ...nova, modelo: e.target.value, chave: e.target.value === nova.modelo ? nova.chave : '' })} className={INPUT_CLASS}>
                 {MODELOS.map(([v, r]) => <option key={v} value={v}>{r}</option>)}
               </select>
             </Campo>
@@ -836,6 +1031,12 @@ export default function EntradasPage() {
             {nova.modelo === '55' && (
               <Campo rotulo="Chave de acesso (opcional)">
                 <input value={nova.chave} inputMode="numeric" onFocus={sel} onChange={(e) => setNova({ ...nova, chave: e.target.value.replace(/\D/g, '').slice(0, 44) })} className={INPUT_CLASS + ' font-mono'} />
+              </Campo>
+            )}
+            {nova.modelo === NFSE && (
+              <Campo rotulo="Chave de acesso da NFS-e (opcional)">
+                <input value={nova.chave} onFocus={sel} title="50 posições (a inscrição do prestador pode ter letras)"
+                  onChange={(e) => setNova({ ...nova, chave: e.target.value.toUpperCase().replace(/[^0-9A-Z]/g, '').slice(0, 50) })} className={INPUT_CLASS + ' font-mono'} />
               </Campo>
             )}
           </div>

@@ -1,5 +1,6 @@
 import { Router } from 'express';
-import { masterPool as pool } from './db.js';
+import { randomUUID } from 'node:crypto';
+import { masterPool as pool, transacao } from './db.js';
 import { grupoDa } from './empresa.js';
 import { falha, idOuNull, rota } from './http.js';
 
@@ -73,7 +74,54 @@ async function lerVinculo(b: any, grupo: number) {
   };
 }
 
-const codigoRepetido = (e: any) => (e?.code === 'ER_DUP_ENTRY' ? falha('Este fornecedor já tem esse código ligado a outro produto.') : Promise.reject(e));
+/** GTIN-8/12/13/14: dígito verificador módulo 10 (cópia do lib/gtin.ts do erp-estoque) */
+function gtinValido(g: string) {
+  if (![8, 12, 13, 14].includes(g.length) || !/^\d+$/.test(g)) return false;
+  const d = g.split('').map(Number);
+  const dv = d.pop()!;
+  return (10 - (d.reverse().reduce((s, n, i) => s + n * (i % 2 === 0 ? 3 : 1), 0) % 10)) % 10 === dv;
+}
+
+/**
+ * Pré-cadastro feito na entrada da nota: produto simples e ativo com o básico (SKU, nome, unidade, GTIN, NCM, CEST,
+ * lote, custo) e pre_cadastro = 1, para quem cuida do cadastro revisar no estoque (grupo tributário, preço de venda…).
+ */
+async function preCadastro(b: any, grupo: number) {
+  const dig = (v: unknown) => String(v ?? '').replace(/\D/g, '');
+  const sku = String(b?.sku ?? '').trim();
+  const nome = String(b?.nome ?? '').trim();
+  if (sku.length > 60) falha('SKU: no máximo 60 caracteres.');
+  if (!nome) falha('Informe o nome do produto.');
+  if (nome.length > 200) falha('Nome: no máximo 200 caracteres.');
+  const unidade_id = idOuNull(b?.unidade_id) ?? falha('Escolha a unidade de medida.');
+  const [[un]]: any = await pool.query('SELECT 1 FROM cad_produtos_unidades_medida WHERE id = ? AND grupo_id = ? AND ativo = 1', [unidade_id, grupo]);
+  if (!un) falha('Unidade de medida não encontrada.');
+  const gtin = dig(b?.codigo_barras);
+  if (gtin && !gtinValido(gtin)) falha('Código de barras inválido: GTIN de 8, 12, 13 ou 14 dígitos com o dígito verificador correto (ou deixe em branco).');
+  const ncm = dig(b?.ncm);
+  if (ncm && ncm.length !== 8) falha('NCM deve ter 8 dígitos.');
+  const cest = dig(b?.cest);
+  if (cest && cest.length !== 7) falha('CEST deve ter 7 dígitos.');
+  if (sku) {
+    const [[ja]]: any = await pool.query('SELECT nome FROM cad_produtos WHERE grupo_id = ? AND sku = ? LIMIT 1', [grupo, sku]);
+    if (ja) falha(`O SKU ${sku} já é do produto "${ja.nome}".`);
+  }
+  const custo = decimal(b?.preco_custo, 'Custo') ?? 0;
+  // SKU em branco: SKU-<id com 6 dígitos>, trocado na mesma transação (a coluna é NOT NULL e única por grupo), como no erp-estoque
+  return transacao(async (c) => {
+    const [r]: any = await c.query('INSERT INTO cad_produtos SET ?', [{
+      // Categoria e marca sem valor vão NULL (o padrão 0 da coluna quebra a FK de categoria), como no erp-estoque
+      grupo_id: grupo, sku: sku || `tmp-${randomUUID()}`, nome, tipo_produto: 'simples', categoria_id: null, marca_id: null, unidade_id, codigo_barras: gtin || null, ncm: ncm || null, cest: cest || null,
+      controla_lote: b?.controla_lote ? 1 : 0, preco_custo: custo, ativo: 1, pre_cadastro: 1,
+    }]);
+    const id = r.insertId as number;
+    const final = sku || `SKU-${String(id).padStart(6, '0')}`; // padStart não corta id acima de 999999
+    if (!sku) await c.query('UPDATE cad_produtos SET sku = ? WHERE id = ?', [final, id]).catch((e) => (e?.code === 'ER_DUP_ENTRY' ? falha(`O SKU ${final} já é de outro produto.`) : Promise.reject(e)));
+    return { id, sku: final };
+  });
+}
+
+const codigoRepetido =(e: any) => (e?.code === 'ER_DUP_ENTRY' ? falha('Este fornecedor já tem esse código ligado a outro produto.') : Promise.reject(e));
 
 /** Grava e, se for o preferencial, desmarca os outros fornecedores do mesmo produto/variante */
 async function gravar(grupo: number, v: Awaited<ReturnType<typeof lerVinculo>>, id?: string) {
@@ -122,7 +170,7 @@ export function createProdutosFornecedoresRouter() {
   // fornecedor (o pedido sugere embalagem, código e preço por eles)
   r.get('/produtos/:id/compra', rota(async (req, _res, s) => {
     const [[prod]]: any = await pool.query(
-      "SELECT pr.id, pr.nome, pr.controla_lote, pr.preco_custo, COALESCE(um.sigla, 'UN') AS unidade FROM cad_produtos pr LEFT JOIN cad_produtos_unidades_medida um ON um.id = pr.unidade_id WHERE pr.id = ? AND pr.grupo_id = ?",
+      "SELECT pr.id, pr.nome, pr.controla_lote, pr.pre_cadastro, pr.preco_custo, COALESCE(um.sigla, 'UN') AS unidade FROM cad_produtos pr LEFT JOIN cad_produtos_unidades_medida um ON um.id = pr.unidade_id WHERE pr.id = ? AND pr.grupo_id = ?",
       [req.params.id, grupoDa(s)],
     );
     if (!prod) falha('Produto não encontrado.', 404);
@@ -137,6 +185,13 @@ export function createProdutosFornecedoresRouter() {
       : [[]];
     return { ...prod, variantes, embalagens, vinculos };
   }));
+
+  r.get('/produtos/unidades', rota(async (_req, _res, s) => {
+    const [linhas] = await pool.query('SELECT id, sigla, nome FROM cad_produtos_unidades_medida WHERE grupo_id = ? AND ativo = 1 ORDER BY sigla', [grupoDa(s)]);
+    return linhas;
+  }));
+
+  r.post('/produtos/pre-cadastro', rota(async (req, _res, s) => preCadastro(req.body, grupoDa(s))));
 
   r.post('/produtos-fornecedores', rota(async (req, _res, s) => ({ id: await gravar(grupoDa(s), await lerVinculo(req.body, grupoDa(s))) })));
 

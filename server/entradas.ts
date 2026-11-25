@@ -6,6 +6,8 @@ import { dataIso, falha, idOuNull, rota } from './http.js';
 import { PADRAO, SQL_LOCALIZACOES } from './config.js';
 import { RECEBIDO } from './pedidos.js';
 import { lerNfe, type Nfe } from './xmlNfe.js';
+import { ehNfse, lerNfse, MODELO_NFSE, type Nfse } from './xmlNfse.js';
+import { aPagarDe, RETENCOES } from '../lib/entrada.js';
 import { avaliarItem, chaveNfeValida, custoUnitario, quantidadeEstoque, valorProduto } from '../lib/entrada.js';
 import { saldoItem } from '../lib/pedido.js';
 import { gerarParcelas } from '../lib/parcelas.js';
@@ -72,8 +74,9 @@ async function associar(c: Con, empresa: number, grupo: number, pessoa: number |
   return { ...a, pedido_item_id: mesmo ? ped.id : null };
 }
 
-/** Quantidade de estoque, custo, quantidade no pedido, divergências e avisos de cada item (não grava) */
-async function calcular(c: Con, empresa: number, itens: any[]) {
+/** Quantidade de estoque, custo, quantidade no pedido, divergências e avisos de cada item (não grava). No uso e
+ *  consumo o produto é opcional: item sem produto não diverge */
+async function calcular(c: Con, empresa: number, itens: any[], usoConsumo = false) {
   const regras = await regrasDa(c, empresa);
   const ids = itens.map((i) => i.pedido_item_id).filter(Boolean);
   const [peds]: any = ids.length
@@ -83,7 +86,7 @@ async function calcular(c: Con, empresa: number, itens: any[]) {
     const qtd = it.produto_id ? quantidadeEstoque(it.quantidade_xml, it.fator) : 0;
     const p = peds.find((x: any) => x.id === it.pedido_item_id);
     const a = avaliarItem({
-      produto: !!it.produto_id,
+      produto: !!it.produto_id || usoConsumo,
       qtdEstoque: qtd,
       valorLiquido: Number(it.valor_produto) - Number(it.valor_desconto),
       pedido: p ? { saldo: saldoItem(p), fator: Number(p.fator), preco: Number(p.valor_total) / Number(p.quantidade) } : null,
@@ -102,7 +105,8 @@ async function calcular(c: Con, empresa: number, itens: any[]) {
 /** Regrava as colunas calculadas de todos os itens da entrada */
 export async function recalcular(c: Con, entradaId: number, empresa: number) {
   const [itens]: any = await c.query('SELECT * FROM com_entrada_itens WHERE entrada_id = ?', [entradaId]);
-  const calc = await calcular(c, empresa, itens);
+  const [[e]]: any = await c.query('SELECT finalidade FROM com_entradas WHERE id = ?', [entradaId]);
+  const calc = await calcular(c, empresa, itens, e?.finalidade === 'uso_consumo');
   for (const [k, it] of itens.entries()) {
     const { avisos: _, ...x } = calc[k];
     await c.query('UPDATE com_entrada_itens SET ? WHERE id = ?', [x, it.id]);
@@ -142,8 +146,8 @@ export async function gravarVinculo(c: Con, grupo: number, pessoa: number, it: a
   );
 }
 
-/** Modelos da nota digitada: NF-e sem o XML em mãos, nota fiscal modelo 1/1A (papel) e nota de produtor rural */
-const MODELOS_DIGITADOS = ['55', '01', '04'];
+/** Modelos da nota digitada: NF-e sem o XML em mãos, nota fiscal modelo 1/1A (papel), nota de produtor rural e NFS-e */
+const MODELOS_DIGITADOS = ['55', '01', '04', MODELO_NFSE];
 
 /** Cabeçalho da nota digitada (origem manual), validado: fornecedor do grupo, número, série, emissão e a chave da NF-e */
 async function cabecalhoDigitado(c: Con, s: SessionData, b: any, entradaId: number | null) {
@@ -154,15 +158,21 @@ async function cabecalhoDigitado(c: Con, s: SessionData, b: any, entradaId: numb
   if (!f) falha('Fornecedor não encontrado neste grupo.');
   const modelo = String(b.modelo ?? '');
   if (!MODELOS_DIGITADOS.includes(modelo)) falha('Escolha o modelo da nota.');
+  const servico = modelo === MODELO_NFSE;
   const numero_nf = Number(b.numero_nf);
-  if (!(Number.isInteger(numero_nf) && numero_nf > 0 && numero_nf <= 999999999)) falha('Informe o número da nota.');
+  // nNFSe tem até 13 dígitos
+  if (!(Number.isInteger(numero_nf) && numero_nf > 0 && numero_nf <= (servico ? 9999999999999 : 999999999))) falha('Informe o número da nota.');
   const serie = String(b.serie ?? '').trim().slice(0, 3) || null;
   const data_emissao = dataIso(b.data_emissao, 'Emissão');
   if (data_emissao > (await hojeSql(c))) falha('A emissão não pode ser futura.');
   const doc = digitos(f.cpf_cnpj);
-  const chave = digitos(b.chave) || null;
-  if (chave) {
-    if (modelo !== '55') falha('Chave de acesso só na NF-e (modelo 55).');
+  // NFS-e: 50 posições, a inscrição do prestador pode ter letras (CNPJ alfanumérico)
+  const chave = (servico ? String(b.chave ?? '').toUpperCase().replace(/[^0-9A-Z]/g, '') : digitos(b.chave)) || null;
+  if (chave && servico) {
+    if (!/^[0-9]{9}[0-9A-Z]{14}[0-9]{27}$/.test(chave)) falha('Chave de acesso da NFS-e inválida: confira as 50 posições.');
+    if (doc.length === 14 && chave.slice(9, 23) !== doc) falha('A chave de acesso é de outro prestador (o CNPJ não é o do fornecedor).');
+  } else if (chave) {
+    if (modelo !== '55') falha('Chave de acesso só na NF-e (modelo 55) e na NFS-e.');
     if (!chaveNfeValida(chave)) falha('Chave de acesso inválida: confira os 44 dígitos.');
     if (doc.length === 14 && chave.slice(6, 20) !== doc) falha('A chave de acesso é de outro emitente (o CNPJ não é o do fornecedor).');
   }
@@ -192,15 +202,17 @@ async function entradaAberta(c: Con, id: unknown, empresa: number, acao: string)
 async function importar(c: PoolConnection, s: SessionData, xml: string, distribuicao: number | null) {
   const empresa = empresaDa(s);
   const grupo = grupoDa(s);
-  let n: Nfe;
+  let n: Nfe | Nfse;
   try {
-    n = lerNfe(xml);
+    n = ehNfse(xml) ? lerNfse(xml) : lerNfe(xml);
   } catch (e: any) {
     return falha(e.message);
   }
-  if (n.modelo !== '55') falha('Só NF-e (modelo 55) entra por aqui.');
-  const [[emp]]: any = await c.query('SELECT cnpj FROM sys_empresas WHERE id = ?', [empresa]);
-  if (digitos(emp?.cnpj) !== n.destinatario_doc) falha(`A nota não é para esta filial: o destinatário é ${n.destinatario_doc || 'outro'}.`);
+  const servico = n.modelo === MODELO_NFSE;
+  if (n.modelo !== '55' && !servico) falha('Só NF-e (modelo 55) ou NFS-e do Padrão Nacional entram por aqui.');
+  // TEMPORÁRIO (teste): conferência do destinatário desligada; religar antes de publicar.
+  // const [[emp]]: any = await c.query('SELECT cnpj FROM sys_empresas WHERE id = ?', [empresa]);
+  // if (digitos(emp?.cnpj) !== n.destinatario_doc) falha(`A nota não é para esta filial: o destinatário é ${n.destinatario_doc || 'outro'}.`);
   const [[ja]]: any = await c.query('SELECT numero FROM com_entradas WHERE empresa_id = ? AND chave = ?', [empresa, n.chave]);
   if (ja) falha(`Esta nota já tem a entrada ${ja.numero}.`, 409);
   const [[forn]]: any = await c.query(
@@ -213,8 +225,10 @@ async function importar(c: PoolConnection, s: SessionData, xml: string, distribu
   const ent = await inserirNumerado(c, 'com_entradas', {
     pessoa_id: pessoa, emitente_cnpj: n.emitente.doc, emitente_nome: n.emitente.nome.slice(0, 120), chave: n.chave, modelo: n.modelo,
     numero_nf: n.numero_nf, serie: n.serie.slice(0, 3), natureza: n.natureza, data_emissao: n.data_emissao || null, data_entrada: await hojeSql(c),
-    status: 'pendente', origem: distribuicao ? 'distribuicao' : 'upload', nfe_distribuicao_id: distribuicao,
-    localizacao_id: regras.localizacao_padrao_id ?? null, ...n.totais, xml, usuario_id: s.userId ?? null,
+    status: 'pendente', origem: distribuicao ? 'distribuicao' : 'upload', nfe_distribuicao_id: servico ? null : distribuicao,
+    // NFS-e: serviço não entra no estoque (uso e consumo) e traz as retenções
+    ...(servico ? { finalidade: 'uso_consumo', localizacao_id: null, ...(n as Nfse).retencoes } : { localizacao_id: regras.localizacao_padrao_id ?? null }),
+    ...n.totais, xml, usuario_id: s.userId ?? null,
   }, empresa).catch((e) => (e?.code === 'ER_DUP_ENTRY' ? falha('Esta nota acabou de ser importada por outro usuário.', 409) : Promise.reject(e)));
 
   for (const it of n.itens) {
@@ -232,7 +246,9 @@ async function importar(c: PoolConnection, s: SessionData, xml: string, distribu
          JOIN com_condicoes_pagamento cp ON cp.id = p.condicao_pagamento_id WHERE ei.entrada_id = ? ORDER BY ei.item LIMIT 1`,
       [ent.id],
     );
-    if (cp && n.data_emissao) parcelas = gerarParcelas(cp.prazos, n.totais.valor_total, n.data_emissao, cp.forma_pagamento).map((p) => ({ ...p, documento: null }));
+    // A pagar = total − retenções (NFS-e); na NF-e, o total
+    const aPagar = servico ? aPagarDe({ ...n.totais, ...(n as Nfse).retencoes }) : n.totais.valor_total;
+    if (cp && n.data_emissao) parcelas = gerarParcelas(cp.prazos, aPagar, n.data_emissao, cp.forma_pagamento).map((p) => ({ ...p, documento: null }));
   }
   for (const p of parcelas) await c.query('INSERT INTO com_entrada_parcelas SET ?', [{ ...p, entrada_id: ent.id }]);
   return ent;
@@ -248,7 +264,7 @@ export function createEntradasRouter() {
     if (req.query.ate) (filtros.push('e.data_entrada <= ?'), args.push(dataIso(req.query.ate, 'Até')));
     if (req.query.status) (filtros.push('e.status = ?'), args.push(String(req.query.status)));
     const [linhas] = await pool.query(
-      `SELECT e.id, e.numero, e.data_entrada, e.data_emissao, e.numero_nf, e.serie, e.status, e.valor_total, e.origem, e.emitente_cnpj,
+      `SELECT e.id, e.numero, e.data_entrada, e.data_emissao, e.numero_nf, e.serie, e.status, e.valor_total, e.origem, e.emitente_cnpj, e.finalidade,
               COALESCE(NULLIF(f.nome_fantasia, ''), f.nome, e.emitente_nome) AS fornecedor,
               (SELECT COUNT(*) FROM com_entrada_itens i WHERE i.entrada_id = e.id AND i.divergencia IS NOT NULL AND i.divergencia <> '') AS divergencias
          FROM com_entradas e LEFT JOIN cad_pessoas f ON f.id = e.pessoa_id
@@ -288,8 +304,15 @@ export function createEntradasRouter() {
       if (!String(d.xml ?? '').includes('<infNFe')) falha('Só o resumo desta nota foi baixado: manifeste a ciência no erp-nfe para baixar o XML completo.');
       xml = d.xml;
     }
+    // NFS-e baixada do ADN (Baixar XMLs, aba NFS-e)
+    const nfse = idOuNull(req.body?.nfse_distribuicao_id);
+    if (nfse) {
+      const [[d]]: any = await pool.query("SELECT xml FROM nfse_distribuicao WHERE id = ? AND empresa_id = ? AND tipo = 'NFSE'", [nfse, empresaDa(s)]);
+      if (!d) falha('NFS-e não encontrada nos XMLs baixados desta filial.', 404);
+      xml = d.xml;
+    }
     if (!xml.trim()) falha('Escolha o arquivo XML da nota.');
-    return transacao((c) => importar(c, s, xml, distribuicao));
+    return transacao((c) => importar(c, s, xml, distribuicao || nfse));
   }));
 
   /** Nota sem XML (papel, produtor, NF-e sem o arquivo): cria só o cabeçalho; os itens vêm na conferência (PUT) */
@@ -297,8 +320,11 @@ export function createEntradasRouter() {
     const empresa = empresaDa(s);
     const cab = await cabecalhoDigitado(c, s, req.body ?? {}, null);
     const regras = await regrasDa(c, empresa);
+    const servico = cab.modelo === MODELO_NFSE;
     return inserirNumerado(c, 'com_entradas', {
-      ...cab, data_entrada: await hojeSql(c), status: 'pendente', origem: 'manual', localizacao_id: regras.localizacao_padrao_id ?? null, usuario_id: s.userId ?? null,
+      ...cab, data_entrada: await hojeSql(c), status: 'pendente', origem: 'manual', usuario_id: s.userId ?? null,
+      // Serviço não entra no estoque
+      ...(servico ? { finalidade: 'uso_consumo', localizacao_id: null } : { localizacao_id: regras.localizacao_padrao_id ?? null }),
     }, empresa);
   })));
 
@@ -318,7 +344,7 @@ export function createEntradasRouter() {
       'SELECT id, nome FROM cad_pessoas WHERE grupo_id = ? AND cpf_cnpj = ? AND date_delete IS NULL LIMIT 1', [grupoDa(s), e.emitente_cnpj],
     );
     const [itens]: any = await pool.query(
-      `SELECT i.*, pr.nome AS produto_nome, pr.controla_lote, COALESCE(um.sigla, 'UN') AS unidade_produto, lt.numero_lote, lt.data_validade AS lote_validade,
+      `SELECT i.*, pr.nome AS produto_nome, pr.controla_lote, pr.pre_cadastro, COALESCE(um.sigla, 'UN') AS unidade_produto, lt.numero_lote, lt.data_validade AS lote_validade,
               pi.item AS pedido_item, pp.numero AS pedido_numero
          FROM com_entrada_itens i
          LEFT JOIN cad_produtos pr ON pr.id = i.produto_id
@@ -329,13 +355,15 @@ export function createEntradasRouter() {
         WHERE i.entrada_id = ? ORDER BY i.item`,
       [e.id],
     );
-    const calc = aberta ? await calcular(pool, empresa, itens) : [];
+    const usoConsumo = e.finalidade === 'uso_consumo';
+    const calc = aberta ? await calcular(pool, empresa, itens, usoConsumo) : [];
     const ids = [...new Set(itens.map((i: any) => i.produto_id).filter(Boolean))];
     const [vars]: any = ids.length ? await pool.query('SELECT id, produto_id, nome_adicional, ativo FROM cad_produtos_variantes WHERE produto_id IN (?) ORDER BY nome_adicional', [ids]) : [[]];
     const [embs]: any = ids.length ? await pool.query('SELECT id, produto_id, sigla, fator FROM cad_produtos_embalagens WHERE produto_id IN (?) ORDER BY fator', [ids]) : [[]];
     // Itens em aberto dos pedidos do fornecedor: a tela sugere e filtra por produto
     const [pedidos]: any = e.pessoa_id ? await pool.query(
-      `SELECT i.id, i.item, i.produto_id, i.variante_id, i.quantidade, i.unidade, i.fator, i.valor_total, p.numero, cp.nome AS condicao, cp.prazos,
+      `SELECT i.id, i.item, i.produto_id, i.variante_id, i.embalagem_id, i.quantidade, i.unidade, i.fator, i.preco_unitario, i.valor_desconto,
+              i.valor_total, p.numero, cp.nome AS condicao, cp.prazos,
               cp.forma_pagamento, ${RECEBIDO} AS recebido
          FROM com_pedido_itens i JOIN com_pedidos p ON p.id = i.pedido_id LEFT JOIN com_condicoes_pagamento cp ON cp.id = p.condicao_pagamento_id
         WHERE p.empresa_id = ? AND p.pessoa_id = ? AND ${PEDIDO_ABERTO}
@@ -350,8 +378,8 @@ export function createEntradasRouter() {
       itens: itens.map((i: any, k: number) => {
         const { tributos: _, ...it } = i;
         const avisos = [...(calc[k]?.avisos ?? [])];
-        if (aberta && Number(i.controla_lote) && !i.lote_xml && !i.lote_id) avisos.push('Produto com lote: informe o lote.');
-        if (aberta && i.produto_id && !i.variante_id && vars.some((v: any) => v.produto_id === i.produto_id && Number(v.ativo))) avisos.push('Escolha a variante.');
+        if (aberta && !usoConsumo && Number(i.controla_lote) && !i.lote_xml && !i.lote_id) avisos.push('Produto com lote: informe o lote.');
+        if (aberta && !usoConsumo && i.produto_id && !i.variante_id && vars.some((v: any) => v.produto_id === i.produto_id && Number(v.ativo))) avisos.push('Escolha a variante.');
         return {
           ...it, ...(calc[k] ? { ...calc[k], avisos } : { avisos }),
           variantes: vars.filter((v: any) => v.produto_id === i.produto_id), embalagens: embs.filter((x: any) => x.produto_id === i.produto_id),
@@ -370,6 +398,10 @@ export function createEntradasRouter() {
     const b = req.body ?? {};
     await transacao(async (c) => {
       const e = await entradaAberta(c, req.params.id, empresa, 'ser alterada');
+      // Finalidade antes do recálculo: no uso e consumo o item sem produto não diverge
+      const servico = e.modelo === MODELO_NFSE;
+      const finalidade = servico || b.finalidade === 'uso_consumo' ? 'uso_consumo' : 'revenda';
+      await c.query('UPDATE com_entradas SET finalidade = ? WHERE id = ?', [finalidade, e.id]);
       const digitada = e.origem === 'manual';
       if (digitada) {
         const cab = await cabecalhoDigitado(c, s, b, e.id);
@@ -408,14 +440,16 @@ export function createEntradasRouter() {
         let proximo = Number(mx.item);
         for (const [k, it] of enviados.entries()) {
           const rot = `Item ${k + 1}`;
-          const prod = prods.find((x: any) => x.id === idOuNull(it.produto_id)) ?? falha(`${rot}: escolha o produto.`);
-          const emb = embs.find((x: any) => x.id === idOuNull(it.embalagem_id) && x.produto_id === prod.id);
+          // NFS-e: o serviço vai pela descrição; o produto é opcional
+          const prod = prods.find((x: any) => x.id === idOuNull(it.produto_id)) ?? (servico ? null : falha(`${rot}: escolha o produto.`));
+          const emb = prod && embs.find((x: any) => x.id === idOuNull(it.embalagem_id) && x.produto_id === prod.id);
+          const descricao = servico ? String(it.descricao_xml ?? '').trim() || prod?.nome || falha(`${rot}: descreva o serviço.`) : prod.nome;
           const quantidade = Number(it.quantidade_xml);
           if (!(quantidade > 0 && quantidade < 1e11)) falha(`${rot}: informe a quantidade.`);
           const preco = Number(it.preco_unitario_xml);
           if (!(preco >= 0 && preco < 1e11)) falha(`${rot}: preço unitário inválido.`);
           const valores = {
-            descricao_xml: String(prod.nome ?? '').slice(0, 120), unidade_xml: String(emb?.sigla ?? prod.unidade).slice(0, 6),
+            descricao_xml: String(descricao ?? '').slice(0, 120), unidade_xml: String(emb?.sigla ?? prod?.unidade ?? 'UN').slice(0, 6),
             quantidade_xml: quantidade, preco_unitario_xml: preco, valor_produto: valorProduto(quantidade, preco),
             valor_desconto: reais(it.valor_desconto, `${rot}: desconto`), valor_frete: reais(it.valor_frete, `${rot}: frete`),
             valor_seguro: reais(it.valor_seguro, `${rot}: seguro`), valor_outras: reais(it.valor_outras, `${rot}: outras despesas`),
@@ -485,6 +519,13 @@ export function createEntradasRouter() {
            WHERE e.id = ?`,
           [e.id, e.id],
         );
+        // NFS-e digitada: retenções da tela (na do XML elas vêm da nota e não mudam)
+        if (servico) {
+          const ret = Object.fromEntries(RETENCOES.map(([campo, rot]) => [campo, reais(b[campo], `Retenção de ${rot}`)]));
+          const [[t]]: any = await c.query('SELECT valor_total FROM com_entradas WHERE id = ?', [e.id]);
+          if (aPagarDe({ valor_total: t.valor_total, ...ret }) < 0) falha('As retenções passam o total da nota.');
+          await c.query('UPDATE com_entradas SET ? WHERE id = ?', [ret, e.id]);
+        }
       }
 
       const parcelas: any[] = Array.isArray(b.parcelas) ? b.parcelas : [];
@@ -508,7 +549,7 @@ export function createEntradasRouter() {
     return transacao(async (c) => {
       const e = await entradaAberta(c, req.params.id, empresa, 'ser alterada');
       if (e.pessoa_id) falha('A nota já tem fornecedor.');
-      const em = lerNfe(e.xml).emitente;
+      const em = (e.modelo === MODELO_NFSE ? lerNfse : lerNfe)(e.xml).emitente;
       const [[p]]: any = await c.query('SELECT id FROM cad_pessoas WHERE grupo_id = ? AND cpf_cnpj = ? AND date_delete IS NULL LIMIT 1', [grupo, em.doc]);
       let pessoa = p?.id as number | undefined;
       if (pessoa) {

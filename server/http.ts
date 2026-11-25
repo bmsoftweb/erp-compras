@@ -26,13 +26,29 @@ export const rota =
       const r = await fn(req, res, s);
       if (!res.headersSent) res.json(r ?? { success: true });
     } catch (e: any) {
-      if (res.headersSent) return;
-      if (e instanceof ErroHttp) return void res.status(e.status).json({ error: e.message, codigo: e.codigo });
-      if (e?.code === 'ER_ROW_IS_REFERENCED_2') return void res.status(409).json({ error: 'Registro em uso por outro cadastro: não pode ser excluído.' });
-      console.error(e);
-      res.status(500).json({ error: e?.message || 'Erro interno do servidor.' });
+      responderErro(res, e);
     }
   };
+
+/** Handler sem sessão (link público da cotação): quem autentica é o próprio handler */
+export const rotaPublica =
+  (fn: (req: Request, res: Response) => Promise<unknown>) =>
+  async (req: Request, res: Response) => {
+    try {
+      const r = await fn(req, res);
+      if (!res.headersSent) res.json(r ?? { success: true });
+    } catch (e: any) {
+      responderErro(res, e);
+    }
+  };
+
+function responderErro(res: Response, e: any) {
+  if (res.headersSent) return;
+  if (e instanceof ErroHttp) return void res.status(e.status).json({ error: e.message, codigo: e.codigo });
+  if (e?.code === 'ER_ROW_IS_REFERENCED_2') return void res.status(409).json({ error: 'Registro em uso por outro cadastro: não pode ser excluído.' });
+  console.error(e);
+  res.status(500).json({ error: e?.message || 'Erro interno do servidor.' });
+}
 
 /** Data ISO (aaaa-mm-dd) válida ou falha */
 export function dataIso(v: unknown, campo: string): string {

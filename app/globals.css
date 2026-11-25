@@ -251,6 +251,19 @@ table.planilha :where(input, select):focus,
 table.planilha .campo-botao:focus-visible {
   box-shadow: inset 0 2px 0 var(--campo-cor), inset -2px 0 0 var(--campo-cor), inset 0 -2px 0 var(--campo-cor) !important;
 }
+/* Campo sozinho na célula ocupa a altura toda da linha (ela cresce com a célula mais alta, ex.: Estoque em 2 linhas);
+   o height: 1px na célula é o que deixa o 100% do filho valer dentro da tabela */
+table.planilha td:has(> :only-child:is(input, select), > div:only-child > .campo-botao) {
+  height: 1px;
+}
+table.planilha td > :only-child:is(input, select),
+table.planilha td > div:only-child:has(> .campo-botao),
+table.planilha td > div:only-child > .campo-botao {
+  height: 100%;
+}
+table.planilha select {
+  align-items: center; /* select customizável é flex: o texto não centraliza sozinho */
+}
 
 /* Lista aberta do select com a mesma moldura arredondada (select customizável: Chrome/Edge 135+;
    os outros navegadores ignoram e mostram a lista nativa) */

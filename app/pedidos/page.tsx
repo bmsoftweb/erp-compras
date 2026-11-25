@@ -267,7 +267,7 @@ export default function PedidosPage() {
                 <table className="planilha w-full text-xs border-collapse min-w-[60rem]">
                   <thead className="bg-stone-50 dark:bg-stone-950 text-stone-600 dark:text-stone-300">
                     <tr className="[&>th]:px-2 [&>th]:py-2 [&>th]:font-semibold [&>th]:border-b [&>th]:border-r [&>th]:border-stone-200 dark:[&>th]:border-stone-800">
-                      <th className="w-10 text-right" title="Número do item: vai no nItemPed da nota">#</th>
+                      <th className="w-10 text-center" title="Número do item: vai no nItemPed da nota">#</th>
                       <th className="text-left">Produto</th>
                       <th className="w-40 text-left">Variante</th>
                       <th className="w-32 text-left">Cód. fornecedor</th>
@@ -283,7 +283,7 @@ export default function PedidosPage() {
                   <tbody>
                     {form.itens.map((it, i) => (
                       <tr key={i} className="[&>td]:px-2 [&>td]:py-1 [&>td]:border-b [&>td]:border-r [&>td]:border-stone-200 dark:[&>td]:border-stone-800">
-                        <td className="text-right text-stone-500">{i + 1}</td>
+                        <td className="text-center !align-middle text-stone-500">{i + 1}</td>
                         <td><input value={it.produto_nome} disabled title="Descrição do cadastro do produto" className={INPUT_CLASS} /></td>
                         <td>
                           {it.variantes.length > 0 && (
@@ -350,14 +350,14 @@ export default function PedidosPage() {
                   <table className="planilha w-full text-xs border-collapse">
                     <thead className="bg-stone-50 dark:bg-stone-950 text-stone-600 dark:text-stone-300">
                       <tr className="[&>th]:px-2 [&>th]:py-2 [&>th]:font-semibold [&>th]:border-b [&>th]:border-r [&>th]:border-stone-200 dark:[&>th]:border-stone-800">
-                        <th className="w-10 text-right">#</th><th className="w-40 text-center">Vencimento</th><th className="min-w-40 text-left">Forma</th><th className="w-32 text-right">Valor</th>
+                        <th className="w-10 text-center">#</th><th className="w-40 text-center">Vencimento</th><th className="min-w-40 text-left">Forma</th><th className="w-32 text-right">Valor</th>
                         {editavel && <th className="w-10" />}
                       </tr>
                     </thead>
                     <tbody>
                       {form.parcelas.map((p, i) => (
                         <tr key={i} className="[&>td]:px-2 [&>td]:py-1 [&>td]:border-b [&>td]:border-r [&>td]:border-stone-200 dark:[&>td]:border-stone-800">
-                          <td className="text-right text-stone-500">{i + 1}</td>
+                          <td className="text-center !align-middle text-stone-500">{i + 1}</td>
                           <td><DateField required value={p.vencimento} onChange={(v) => mudaParcela(i, 'vencimento', v)} /></td>
                           <td>
                             <select value={p.forma_pagamento} onChange={(e) => mudaParcela(i, 'forma_pagamento', e.target.value)} className={INPUT_CLASS}>
@@ -474,14 +474,14 @@ export default function PedidosPage() {
           <>
             {r.status === 'rascunho' ? <BotaoAcao icone={CheckCircle2} titulo="Aprovar" descricao="Libera o pedido para enviar ao fornecedor; aprovado não se altera" tom="verde" onClick={() => executar('Aprovar pedido', `Aprovar o pedido ${r.numero} de ${r.fornecedor} (${moeda(r.valor_total)})? Depois de aprovado ele não se altera (só reabrindo).`, 'Aprovar', `/api/pedidos/${r.id}/aprovar`, `Pedido ${r.numero} aprovado.`)} />
               : ['aprovado', 'enviado'].includes(r.status) ? <BotaoAcao icone={Undo2} titulo="Reabrir" descricao="Volta a rascunho para alterar (só sem nota ligada)" onClick={() => executar('Reabrir pedido', `Reabrir o pedido ${r.numero}? Ele volta a rascunho e precisa ser aprovado de novo.`, 'Reabrir', `/api/pedidos/${r.id}/reabrir`, `Pedido ${r.numero} reaberto.`)} />
-              : <Vazio />}
-            {r.status === 'aprovado' ? <BotaoAcao icone={Send} titulo="Marcar como enviado" descricao="Registra que o pedido foi mandado ao fornecedor (o envio é pelo PDF da impressão)" onClick={() => executar('Marcar como enviado', `Marcar o pedido ${r.numero} como enviado a ${r.fornecedor}?`, 'Marcar como enviado', `/api/pedidos/${r.id}/enviar`, `Pedido ${r.numero} marcado como enviado.`)} />
+              : <Vazio icone={CheckCircle2} titulo="Aprovar" />}
+            {r.status === 'aprovado' ? <BotaoAcao icone={Send} titulo="Marcar como enviado" rotulo="Enviado" descricao="Registra que o pedido foi mandado ao fornecedor (o envio é pelo PDF da impressão)" onClick={() => executar('Marcar como enviado', `Marcar o pedido ${r.numero} como enviado a ${r.fornecedor}?`, 'Marcar como enviado', `/api/pedidos/${r.id}/enviar`, `Pedido ${r.numero} marcado como enviado.`)} />
               : r.status === 'parcial' ? <BotaoAcao icone={Lock} titulo="Encerrar" descricao="Abandona o saldo que falta receber (pede o motivo)" tom="perigo" onClick={() => setEncerra({ r, motivo: '' })} />
-              : <Vazio />}
+              : <Vazio icone={Send} titulo="Marcar como enviado" rotulo="Enviado" />}
             <BotaoAcao icone={Printer} titulo="Imprimir" descricao="Abre o pedido para imprimir ou salvar em PDF numa aba nova" onClick={() => imprimir(r.id)} />
             <SeparadorAcoes />
             <BotaoAcao icone={r.status === 'rascunho' ? Pencil : Eye} titulo={r.status === 'rascunho' ? 'Editar' : 'Consultar'} descricao="Abre o pedido" onClick={() => abrir(r.id)} />
-            {SEM_NOTA.includes(r.status) ? <BotaoAcao icone={Ban} titulo="Cancelar" descricao="Cancela o pedido (só sem nota ligada); ele fica na lista" tom="perigo" onClick={() => executar('Cancelar pedido', `Cancelar o pedido ${r.numero} de ${r.fornecedor}? Não tem volta: ele fica na lista como cancelado.`, 'Cancelar pedido', `/api/pedidos/${r.id}/cancelar`, `Pedido ${r.numero} cancelado.`, true)} /> : <Vazio />}
+            {SEM_NOTA.includes(r.status) ? <BotaoAcao icone={Ban} titulo="Cancelar" descricao="Cancela o pedido (só sem nota ligada); ele fica na lista" tom="perigo" onClick={() => executar('Cancelar pedido', `Cancelar o pedido ${r.numero} de ${r.fornecedor}? Não tem volta: ele fica na lista como cancelado.`, 'Cancelar pedido', `/api/pedidos/${r.id}/cancelar`, `Pedido ${r.numero} cancelado.`, true)} /> : <Vazio icone={Ban} titulo="Cancelar" />}
           </>
         )}
       />

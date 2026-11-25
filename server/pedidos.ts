@@ -25,7 +25,7 @@ const texto = (v: unknown, rotulo: string, max: number) => {
 };
 
 /** Corpo da tela → cabeçalho, itens e parcelas, conferindo tudo contra o grupo/filial; totais recalculados aqui */
-async function lerPedido(c: PoolConnection, b: any, empresa: number, grupo: number) {
+export async function lerPedido(c: PoolConnection, b: any, empresa: number, grupo: number) {
   const pessoa_id = idOuNull(b?.pessoa_id) ?? falha('Escolha o fornecedor.');
   const [[forn]]: any = await c.query('SELECT is_fornecedor FROM cad_pessoas WHERE id = ? AND grupo_id = ? AND date_delete IS NULL', [pessoa_id, grupo]);
   if (!forn) falha('Fornecedor não encontrado neste grupo.');
@@ -128,7 +128,7 @@ async function lerPedido(c: PoolConnection, b: any, empresa: number, grupo: numb
 }
 
 /** Só no rascunho, e sem nota ligada (reabrir confere antes): troca itens e parcelas inteiros */
-async function gravarFilhos(c: PoolConnection, pedidoId: number, linhas: any[], parcelas: any[]) {
+export async function gravarFilhos(c: PoolConnection, pedidoId: number, linhas: any[], parcelas: any[]) {
   await c.query('DELETE FROM com_pedido_itens WHERE pedido_id = ?', [pedidoId]);
   await c.query('DELETE FROM com_pedido_parcelas WHERE pedido_id = ?', [pedidoId]);
   for (const l of linhas) await c.query('INSERT INTO com_pedido_itens SET ?', [{ ...l, pedido_id: pedidoId }]);
