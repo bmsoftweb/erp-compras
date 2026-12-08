@@ -2,6 +2,12 @@
 
 Mais recente primeiro. PATCH a cada envio ao GitHub; MAJOR/MINOR só quando pedido.
 
+## 0.1.6 — 2026-12-08
+
+- Acesso por módulo: o login, a entrada pelo BM-Master e a sessão já aberta conferem se o módulo está liberado para a empresa (`sys_empresas_modulos`, no BM-Master) e, para o operador, também para o usuário (`sys_usuarios_modulos`). Nada marcado = liberado; o super sempre entra.
+- Destino das entradas: a localização do tipo `terceiros` (material em poder de terceiros, do erp-producao) não aparece na lista.
+- Pesquisa de produtos: a coluna Disponível não soma mais as localizações virtuais (avarias) nem as de terceiros.
+
 ## 0.1.5 — 2026-12-07
 
 - Login: usuário de grupo com a edição Lite (marcada no BM-Master em Grupos, `sys_grupos.config.edicao`) não entra mais neste módulo e é avisado para usar o BM-ERP Lite. Grupo sem a marca entra como antes.

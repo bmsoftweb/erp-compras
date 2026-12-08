@@ -1,5 +1,6 @@
 import express from 'express';
 import { createAuthRouter } from './auth.js';
+import { conferirModulo } from './moduloLiberado.js';
 import { createPesquisasRouter } from './pesquisas.js';
 import { createCondicoesRouter } from './condicoes.js';
 import { createConfigRouter } from './config.js';
@@ -20,6 +21,7 @@ export function createApp() {
   // XML de NF-e no upload da entrada: 5 MB folgam para notas grandes
   app.use(express.json({ limit: '5mb' }));
 
+  app.use('/api', conferirModulo); // módulo liberado para a empresa e o usuário (BM-Master)
   app.use('/api', createAuthRouter());
   app.use('/api', createPesquisasRouter());
   app.use('/api', createCondicoesRouter());
