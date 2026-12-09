@@ -4,7 +4,7 @@
 
 Módulo de Compras do ERP BMsoft: pedido de compra → entrada da nota do fornecedor → estoque com custo médio.
 Modelo 1 (Vite + React + Express), copiado do erp-vendas (`D:\projetos\erp-vendas\code`). Mesmo banco do ERP
-(`bmerp_000000`), aberto pelo erp-master.
+(`bmerp_000000`, ou o do login: `server/banco.ts`, regras no CLAUDE.md do erp-master), aberto pelo erp-master.
 
 ## Estrutura
 - `server.ts` sobe o Express local (Vite em dev, `dist/` em produção); `api/index.ts` serve a Vercel. Um router por
@@ -52,7 +52,9 @@ Modelo 1 (Vite + React + Express), copiado do erp-vendas (`D:\projetos\erp-venda
 - Pré-cadastro de produto na entrada (`POST /api/produtos/pre-cadastro`, `server/produtosFornecedores.ts`): produto
   simples e **ativo** com SKU (em branco vira `SKU-` + id com 6 dígitos, como no erp-estoque), nome, unidade, GTIN, NCM, CEST, lote e custo, e `cad_produtos.pre_cadastro = 1` para
   quem cuida do cadastro revisar (grupo tributário, preço de venda). Categoria/marca vazias vão NULL (o padrão 0 quebra
-  a FK). A revisão/liberação e um eventual bloqueio de venda são dos outros apps (estoque, vendas, PDV).
+  a FK). A revisão/liberação e um eventual bloqueio de venda são dos outros apps (estoque, vendas, PDV). Grupo com
+  alguma filial com PAF-NFC-e (`sys_empresas.paf_uf`) recusa o pré-cadastro: mercadoria só com o cadastro completo
+  (Req. VII § 4º), e produto sem tributação trava o Arquivo I do Menu Fiscal do erp-pdv.
 - `com_entradas.finalidade`: `revenda` (revenda/industrialização, movimenta o estoque) ou `uso_consumo` (o lançamento só
   fecha a nota: sem localização, lote, saldo nem custo médio; produto opcional, item sem produto não diverge; pedido e
   vínculo do fornecedor seguem). O estorno do uso e consumo só devolve o saldo ao pedido.

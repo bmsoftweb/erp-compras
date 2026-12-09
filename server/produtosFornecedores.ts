@@ -87,6 +87,12 @@ function gtinValido(g: string) {
  * lote, custo) e pre_cadastro = 1, para quem cuida do cadastro revisar no estoque (grupo tributário, preço de venda…).
  */
 async function preCadastro(b: any, grupo: number) {
+  // PAF-NFC-e (Ato DIAT 54/2026, Req. VII § 4º): mercadoria só com o cadastro completo, e um produto sem tributação
+  // trava o Arquivo I do Menu Fiscal. Grupo com alguma filial com PAF cadastra direto no estoque (regra do erp-estoque).
+  const [paf]: any = await pool
+    .query('SELECT 1 FROM sys_empresas WHERE grupo_id = ? AND paf_uf IS NOT NULL LIMIT 1', [grupo])
+    .catch((e: any) => (e?.code === 'ER_BAD_FIELD_ERROR' ? [[1]] : Promise.reject(e)));
+  if (paf.length) falha('Grupo com PAF-NFC-e: o produto precisa do cadastro completo (tributação, preço, IAT/IPPT). Cadastre no BM-Estoque e depois ligue o item a ele.');
   const dig = (v: unknown) => String(v ?? '').replace(/\D/g, '');
   const sku = String(b?.sku ?? '').trim();
   const nome = String(b?.nome ?? '').trim();

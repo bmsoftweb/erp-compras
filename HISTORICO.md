@@ -2,6 +2,12 @@
 
 Mais recente primeiro. PATCH a cada envio ao GitHub; MAJOR/MINOR só quando pedido.
 
+## 0.1.7 — 2026-12-09
+
+- Banco do ERP por login (`server/banco.ts`, igual ao BM-Master): quem está em `bmsoft.login_banco` abre o banco dele; os demais, o banco padrão.
+- Regiões passam a ser do grupo de empresas (`cad_regioes.grupo_id`): o cadastro de pessoas lista só as regiões do grupo e recusa região de outro grupo.
+- Pré-cadastro de produto na entrada: recusado em grupo com alguma filial com PAF-NFC-e (mercadoria só com o cadastro completo, no BM-Estoque).
+
 ## 0.1.6 — 2026-12-08
 
 - Acesso por módulo: o login, a entrada pelo BM-Master e a sessão já aberta conferem se o módulo está liberado para a empresa (`sys_empresas_modulos`, no BM-Master) e, para o operador, também para o usuário (`sys_usuarios_modulos`). Nada marcado = liberado; o super sempre entra.

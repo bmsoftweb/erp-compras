@@ -1,3 +1,4 @@
+import { refBanco } from './banco.js';
 import { falha } from './http.js';
 
 /**
@@ -11,7 +12,7 @@ import { falha } from './http.js';
 async function financ(empresa: number, caminho: string, corpo: unknown) {
   const r = await fetch(`${process.env.FINANC_URL!.replace(/\/+$/, '')}/api/financ${caminho}`, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${process.env.FINANC_CHAVE_API ?? ''}`, 'X-Empresa-Id': String(empresa), 'Content-Type': 'application/json' },
+    headers: { Authorization: `Bearer ${process.env.FINANC_CHAVE_API ?? ''}`, 'X-Empresa-Id': String(refBanco(empresa)), 'Content-Type': 'application/json' },
     body: JSON.stringify(corpo),
     signal: AbortSignal.timeout(10_000),
   });
