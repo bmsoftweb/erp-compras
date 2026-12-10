@@ -93,3 +93,4 @@ Modelo 1 (Vite + React + Express), copiado do erp-vendas (`D:\projetos\erp-venda
 Contas a pagar (é do financeiro: compras só grava `com_entrada_parcelas`), solicitação, alçadas, sugestão de
 compra, devolução ao fornecedor e CT-e. As tabelas de solicitação/alçada já existem, sem tela.
 Não usar nada de `D:\projetos\comprasWeb` (sistema "PULL", separado).
+- Perfil do Master (`sys_perfis.acessos`, só para `nivel = user`): libera módulos e opções do menu. `server/moduloLiberado.ts` confere o módulo (`perfilLibera`) e `opcoesDoPerfil` vai em `/api/user` (`opcoes`); `Sidebar` esconde e `LayoutApp` redireciona as opções não liberadas.
