@@ -2,6 +2,10 @@
 
 Mais recente primeiro. PATCH a cada envio ao GitHub; MAJOR/MINOR só quando pedido.
 
+## 0.1.8 — 2026-12-10
+
+- Login: o desenho de fundo passa a ser a sacola de compras com o pedido marcado, na frente da caixa do fornecedor, no lugar das barras empilhadas.
+
 ## 0.1.7 — 2026-12-09
 
 - Banco do ERP por login (`server/banco.ts`, igual ao BM-Master): quem está em `bmsoft.login_banco` abre o banco dele; os demais, o banco padrão.
